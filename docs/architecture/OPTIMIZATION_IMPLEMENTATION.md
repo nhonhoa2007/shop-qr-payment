@@ -15,7 +15,8 @@ counter, để lịch tiếp theo retry. Giữ grace thanh toán 5 phút.
 - `deploy/vercel-external-scheduler.json`: profile không đăng ký Vercel cron,
   dùng khi chọn worker ngoài hoặc GitHub scheduler.
 - `.github/workflows/expire-orders-cron.yml`: ba processor mỗi 5 phút, bearer auth,
-  retry/timeout, từng endpoint chạy độc lập.
+  retry/timeout theo endpoint, từng endpoint có nhóm concurrency riêng. Client
+  Node.js kiểm tra JSON/counter và ghi step summary; xem [CRON_SETUP.md](CRON_SETUP.md).
 - `npm run worker:once` / `npm run worker:start`: cùng nghiệp vụ với HTTP cron,
   thoát có kiểm soát, xử lý SIGTERM, không khởi động job mới sau yêu cầu dừng.
 

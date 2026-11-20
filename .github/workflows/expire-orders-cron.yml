@@ -1,4 +1,4 @@
-name: Background Jobs Cron
+name: Expire Orders and Background Jobs
 
 on:
   schedule:
@@ -8,31 +8,49 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: background-jobs-cron
-  cancel-in-progress: false
-
 jobs:
   cron:
+    name: ${{ matrix.endpoint }}
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ matrix.job-timeout-minutes }}
+    concurrency:
+      group: background-cron-${{ matrix.endpoint }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
-        endpoint: [expire-orders, process-telegram-outbox, process-background-jobs]
+        include:
+          - endpoint: expire-orders
+            timeout-seconds: 90
+            max-attempts: 3
+            job-timeout-minutes: 8
+          - endpoint: process-telegram-outbox
+            timeout-seconds: 90
+            max-attempts: 3
+            job-timeout-minutes: 8
+          - endpoint: process-background-jobs
+            timeout-seconds: 330
+            max-attempts: 2
+            job-timeout-minutes: 14
     steps:
-      - name: Trigger authenticated background job
+      - name: Checkout cron client
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/trigger-cron-job.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run authenticated processor
         env:
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          ENDPOINT: ${{ matrix.endpoint }}
-        run: |
-          set -euo pipefail
-          test -n "$APP_URL" || { echo '::error::APP_URL is required'; exit 1; }
-          test -n "$CRON_SECRET" || { echo '::error::CRON_SECRET is required'; exit 1; }
-          curl --fail-with-body --silent --show-error \
-            --connect-timeout 10 --max-time 90 \
-            --retry 2 --retry-delay 5 --retry-all-errors \
-            --request POST \
-            --header "Authorization: Bearer ${CRON_SECRET}" \
-            "${APP_URL%/}/api/cron/${ENDPOINT}"
+          CRON_ENDPOINT: ${{ matrix.endpoint }}
+          CRON_TIMEOUT_SECONDS: ${{ matrix.timeout-seconds }}
+          CRON_MAX_ATTEMPTS: ${{ matrix.max-attempts }}
+        run: node scripts/trigger-cron-job.mjs
