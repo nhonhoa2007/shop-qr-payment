@@ -1,5 +1,5 @@
 import { randomUUID as nodeRandomUUID } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import {
   formatNewOrderMessage,
   formatPaidOrderMessage,
@@ -211,6 +211,7 @@ export interface ProcessTelegramOutboxOptions {
   randomUUID?: () => string;
   pusher?: TelegramOutboxPusher;
   batchSize?: number;
+  timeBudgetMs?: number;
 }
 
 export interface TelegramOutboxProcessResult {
@@ -325,7 +326,7 @@ async function alertAdminsOnce(
 function isDue(document: TelegramOutboxDocumentV1, now: Date): boolean {
   if (
     (document.status === 'PENDING' || document.status === 'RETRY') &&
-    Date.parse(document.nextAttemptAt) <= now.getTime()
+    (Date.parse(document.nextAttemptAt) <= now.getTime() || Date.parse(document.expiresAt) <= now.getTime())
   ) {
     return true;
   }
@@ -366,23 +367,47 @@ export async function processTelegramOutbox(
   const clock = options.now ?? (() => new Date());
   const makeLeaseToken = options.randomUUID ?? nodeRandomUUID;
   const pusher = options.pusher ?? pusherServer;
-  const now = clock();
-  const batchSize = Math.max(1, Math.min(options.batchSize ?? 50, 200));
+  const timeBudgetMs = options.timeBudgetMs ?? 20_000;
+  if (!Number.isSafeInteger(timeBudgetMs) || timeBudgetMs < 1 || timeBudgetMs > 60_000) {
+    throw new RangeError('Outbox timeBudgetMs must be between 1 and 60000');
+  }
+  const deadline = performance.now() + timeBudgetMs;
+  const queryTime = clock().toISOString();
+  const batchSize = options.batchSize ?? 50;
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 200) {
+    throw new RangeError('Outbox batchSize must be an integer between 1 and 200');
+  }
   const activeRows = await db.adminAuditLog.findMany({
     where: {
       action: 'TELEGRAM_OUTBOX',
-      OR: ['PENDING', 'RETRY', 'PROCESSING'].map((status) => ({
-        afterState: { path: ['status'], equals: status },
-      })),
-    },
-    orderBy: { createdAt: 'asc' },
+      OR: [
+        ...['PENDING', 'RETRY'].map((status) => ({
+          AND: [
+            { afterState: { path: ['status'], equals: status } },
+            { OR: [
+              { afterState: { path: ['nextAttemptAt'], lte: queryTime } },
+              { afterState: { path: ['expiresAt'], lte: queryTime } },
+            ] },
+          ],
+        })),
+        { AND: [
+          { afterState: { path: ['status'], equals: 'PROCESSING' } },
+          { afterState: { path: ['leaseExpiresAt'], lte: queryTime } },
+        ] },
+        { AND: [
+          { afterState: { path: ['status'], equals: 'FAILED' } },
+          { afterState: { path: ['adminAlertedAt'], equals: Prisma.JsonNull } },
+        ] },
+      ],
+    } satisfies Prisma.AdminAuditLogWhereInput,
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     take: batchSize,
   });
   // Keep a small validation window so malformed documents still fail closed,
   // while the active-status query prevents old terminal rows from starving work.
   const validationRows = await db.adminAuditLog.findMany({
     where: { action: 'TELEGRAM_OUTBOX' },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     take: batchSize,
   });
   const rows = Array.from(
@@ -397,7 +422,9 @@ export async function processTelegramOutbox(
     skipped: 0,
   };
 
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
+    if (performance.now() >= deadline) { result.skipped += rows.length - index; break; }
+    const now = clock();
     const current = parseTelegramOutboxDocument(row.afterState);
     if (!current) {
       const failedDocument = malformedFailedDocument(row, now);
@@ -417,8 +444,30 @@ export async function processTelegramOutbox(
       continue;
     }
 
+    if (current.status === 'FAILED' && !current.adminAlertedAt) {
+      await alertAdminsOnce(db, row, current, now, pusher);
+      result.skipped += 1;
+      continue;
+    }
+
     if (!isDue(current, now)) {
       result.skipped += 1;
+      continue;
+    }
+
+    if (Date.parse(current.expiresAt) <= now.getTime()) {
+      const expiredDocument: TelegramOutboxDocumentV1 = {
+        ...current, status: 'FAILED', leaseToken: null, leaseExpiresAt: null,
+        lastError: 'EXPIRED: Telegram delivery window elapsed',
+      };
+      const marked = await db.adminAuditLog.updateMany({
+        where: { id: row.id, afterState: jsonEquals(current) },
+        data: { afterState: expiredDocument as unknown as Prisma.InputJsonValue, reason: expiredDocument.lastError },
+      });
+      if (marked.count === 1) {
+        result.failed += 1;
+        await alertAdminsOnce(db, row, expiredDocument, now, pusher);
+      } else result.skipped += 1;
       continue;
     }
 
@@ -442,14 +491,20 @@ export async function processTelegramOutbox(
     }
     result.claimed += 1;
 
-    const delivery = await sender(claimedDocument.payload);
+    let delivery: TelegramApiResponse;
+    try {
+      delivery = await sender(claimedDocument.payload);
+    } catch {
+      delivery = { ok: false, failureKind: 'NETWORK', description: 'Sender failed' };
+    }
+    const completedAt = clock();
     if (delivery.ok) {
       const sentDocument: TelegramOutboxDocumentV1 = {
         ...claimedDocument,
         status: 'SENT',
         leaseToken: null,
         leaseExpiresAt: null,
-        sentAt: now.toISOString(),
+        sentAt: completedAt.toISOString(),
         telegramMessageId: delivery.messageId ?? null,
         lastError: null,
       };
@@ -468,7 +523,7 @@ export async function processTelegramOutbox(
     const lastError = boundedError(delivery);
     const nextAttempt = getNextTelegramAttempt(
       claimedDocument.attemptCount,
-      now,
+      completedAt,
       new Date(claimedDocument.expiresAt),
       delivery.retryAfterSeconds
     );

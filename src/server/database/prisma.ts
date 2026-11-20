@@ -16,10 +16,21 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+function createPrismaClient() {
+  const queryMetricsEnabled = process.env.DB_QUERY_METRICS_ENABLED === 'true';
+  const client = new PrismaClient({
+    log: queryMetricsEnabled
+      ? [{ emit: 'event', level: 'query' }, 'error']
+      : process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
   });
+  if (queryMetricsEnabled) {
+    client.$on('query', (event) => {
+      console.info(JSON.stringify({ event: 'database_query', durationMs: event.duration, target: event.target }));
+    });
+  }
+  return client;
+}
+
+export const prisma = globalForPrisma.prisma ?? createPrismaClient();
 
 if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;

@@ -47,6 +47,7 @@ Các script liên quan:
 - `docs/README.md`: mục lục tài liệu.
 - `docs/architecture/PROJECT_FLOWS.md`: các luồng nghiệp vụ.
 - `docs/architecture/CRON_SETUP.md`: lịch chạy tác vụ nền.
+- `docs/architecture/BACKGROUND_OPERATIONS.md`: worker, retry, Redis và quan sát vận hành.
 - `docs/architecture/prisma-model-registry.md`: registry model.
 - `docs/adr/2026-10-17-compact-prisma-model-budget.md`: quyết định về schema.
 - `prisma/schema.prisma`: schema hiện hành.

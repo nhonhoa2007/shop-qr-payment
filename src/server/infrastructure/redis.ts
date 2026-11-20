@@ -45,6 +45,7 @@ export class RedisClient {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(command),
+        signal: AbortSignal.timeout(5_000),
       });
 
       if (!res.ok) {
@@ -54,8 +55,8 @@ export class RedisClient {
 
       const json = await res.json();
       return (json.result as T) ?? null;
-    } catch (err) {
-      console.warn('[Redis REST] Connection error, falling back to local store:', err);
+    } catch {
+      console.warn('[Redis REST] Connection unavailable');
       return null;
     }
   }
@@ -138,22 +139,24 @@ export class RedisClient {
    * Wildcard deletion (chỉ định tiền tố e.g. "cache:products:*")
    */
   async delPattern(pattern: string): Promise<number> {
-    const regex = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
-
     if (this.isRemoteConfigured()) {
-      const keys = await this.executeCommand<string[]>(['KEYS', pattern]);
-      if (Array.isArray(keys) && keys.length > 0) {
-        return await this.del(...keys);
-      }
-      return 0;
+      let cursor = '0';
+      let deleted = 0;
+      do {
+        const page = await this.executeCommand<[string, string[]]>(['SCAN', cursor, 'MATCH', pattern, 'COUNT', 200]);
+        if (!page || !Array.isArray(page[1])) return deleted;
+        cursor = String(page[0]);
+        for (let offset = 0; offset < page[1].length; offset += 200) {
+          deleted += await this.del(...page[1].slice(offset, offset + 200));
+        }
+      } while (cursor !== '0');
+      return deleted;
     }
-
+    const regex = new RegExp('^' + pattern.split('*').map((part) =>
+      part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
     let deletedCount = 0;
     for (const key of inMemoryCache.keys()) {
-      if (regex.test(key)) {
-        inMemoryCache.delete(key);
-        deletedCount++;
-      }
+      if (regex.test(key)) { inMemoryCache.delete(key); deletedCount++; }
     }
     return deletedCount;
   }
@@ -168,6 +171,18 @@ export class RedisClient {
       return res === 'OK';
     }
     return true;
+  }
+
+  /** One atomic operation: a process crash cannot leave an immortal counter. */
+  async consumeRateLimit(key: string, windowMs: number): Promise<{ count: number; ttlMs: number }> {
+    if (!this.isRemoteConfigured()) throw new Error('Distributed Redis is not configured');
+    const script = "local n = redis.call('INCR', KEYS[1]); if n == 1 or redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); end; return {n, redis.call('PTTL', KEYS[1])}";
+    const result = await this.executeCommand<[number, number]>(['EVAL', script, 1, key, windowMs]);
+    if (!Array.isArray(result) || !Number.isSafeInteger(result[0]) || result[0] < 1 ||
+      !Number.isSafeInteger(result[1]) || result[1] < 0) {
+      throw new Error('Distributed rate limiter is unavailable');
+    }
+    return { count: result[0], ttlMs: result[1] };
   }
 
   /**

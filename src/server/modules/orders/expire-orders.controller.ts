@@ -1,30 +1,17 @@
-import { NextResponse } from 'next/server';
 import { prisma } from '@server/database/prisma';
-import { expireUnpaidOrders } from '@server/modules/inventory/inventory.service';
-import { verifyCronAuth } from '@server/infrastructure/cron-auth';
+import { processExpiredOrders } from '@server/modules/inventory/inventory.service';
+import { createCronJobHandler } from '@server/infrastructure/cron-handler';
 
-export async function GET(req: Request) {
-  try {
-    if (!verifyCronAuth(req)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const expiredCount = await expireUnpaidOrders(prisma);
-
-    return NextResponse.json({
-      success: true,
-      expiredCount,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (error) {
-    console.error('Error expiring orders via cron:', error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Internal Server Error' },
-      { status: 500 }
-    );
-  }
+export function createExpireOrdersHandler(processor = () => processExpiredOrders(prisma)) {
+  return createCronJobHandler({
+    name: 'expire-orders', version: 1,
+    run: async () => {
+      const result = await processor();
+      return { ...result, timestamp: new Date().toISOString() };
+    },
+    isFailure: (result) => result.failed > 0,
+  }, 'Order expiry processing failed');
 }
 
-export async function POST(req: Request) {
-  return GET(req);
-}
+export const GET = createExpireOrdersHandler();
+export const POST = GET;

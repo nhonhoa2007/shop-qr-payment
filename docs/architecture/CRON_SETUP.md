@@ -1,90 +1,60 @@
-# Hướng Dẫn Cấu Hình Cron Job Tự Động (Hoàn Toàn Miễn Phí)
+# Cấu hình lịch chạy tác vụ nền
 
-## Bối cảnh và vấn đề
-- **Vercel Hobby (Free Tier)** giới hạn Cron Job chỉ được chạy **tối đa 1 lần / ngày** (ví dụ: `0 0 * * *`).
-- Nếu cấu hình tần suất dày hơn (như `*/5 * * * *`) trong `vercel.json`, Vercel sẽ cảnh báo hoặc từ chối deploy.
-- Đối với hệ thống Shop QR Payment, đơn hàng chưa thanh toán cần được tự động hết hạn (sau 15 phút) và hoàn lại số lượng tồn kho (stock) liên tục, cần quét định kỳ khoảng **5 phút/lần**. Lịch một lần/ngày trong `vercel.json` sẽ làm đơn được hủy muộn tới gần 24 giờ; không dùng lịch này như lịch chính khi nhận đơn thật.
+Hướng dẫn vận hành chi tiết: [BACKGROUND_OPERATIONS.md](BACKGROUND_OPERATIONS.md).
 
-Endpoint thực hiện nhiệm vụ này:
+## Endpoint và xác thực
+
+- `POST /api/cron/expire-orders`: xử lý đơn quá hạn và payment request.
+- `POST /api/cron/process-telegram-outbox`: gửi hoặc retry thông báo Telegram.
+- `GET /api/cron/background-job-status`: xem số liệu backlog, chỉ đọc.
+
+Thiết lập `CRON_SECRET` ở ứng dụng và scheduler, gửi qua header:
+
 ```http
-GET /api/cron/expire-orders
-POST /api/cron/expire-orders
+Authorization: Bearer <CRON_SECRET>
 ```
 
----
+Thiếu secret hoặc credential không hợp lệ sẽ bị từ chối trước khi truy cập DB.
+Query parameter cũ còn được hỗ trợ để tương thích; nên dùng header để secret
+không xuất hiện trong URL và access log.
 
-## Cơ chế Xác thực Endpoint (`CRON_SECRET`)
-Endpoint hỗ trợ 2 phương thức xác thực linh hoạt:
-1. **Authorization Header**:
-   ```http
-   Authorization: Bearer <CRON_SECRET>
-   ```
-2. **Query Parameter** (thuận tiện cho các webhook/cron service bên ngoài):
-   ```http
-   GET https://your-domain.vercel.app/api/cron/expire-orders?secret=<CRON_SECRET>
-   ```
+## Scheduler hiện có
 
-*Lưu ý: Thiết lập biến môi trường `CRON_SECRET` trên Vercel Dashboard (Settings -> Environment Variables) và trên các dịch vụ trigger.*
+`.github/workflows/expire-orders-cron.yml` chạy **cả hai** endpoint xử lý theo lịch
+`*/5 * * * *`. Mỗi endpoint là một job độc lập, có timeout và retry. Cấu hình hai
+repository secret `APP_URL` và `CRON_SECRET`. Có thể chạy thủ công trong GitHub
+Actions, workflow **Background Jobs Cron**. Lịch GitHub có thể trễ; không dùng
+lịch này làm cam kết thời gian xử lý chính xác từng phút.
 
----
+Workflow chỉ hoạt động trên nhánh mặc định sau khi thay đổi được duyệt và merge.
+Không đưa secret thật vào repo, URL, log hoặc lệnh minh họa.
 
-## 3 Phương Án Thay Thế Vercel Cron Miễn Phí 100%
+`vercel.json` hiện giữ lịch hết hạn đơn mỗi ngày (`0 0 * * *`) và outbox mỗi phút
+(`* * * * *`). Kiểm tra khả năng hỗ trợ của môi trường triển khai trước khi dùng.
+Lịch hết hạn mỗi ngày chỉ là fallback; không đủ để nhả tồn kho kịp thời khi bán
+hàng thực tế. Chọn scheduler đáp ứng tần suất cần thiết, cấu hình gọi hai endpoint
+trên và theo dõi lỗi/độ tuổi backlog.
 
-### Phương án 1: Dùng cron-job.org (Khuyên dùng - Đơn giản & Ổn định nhất)
-[cron-job.org](https://cron-job.org) là dịch vụ chạy cron miễn phí nổi tiếng, hỗ trợ ping URL mỗi phút/5 phút và gửi email cảnh báo khi thất bại.
+## Worker độc lập
 
-1. Đăng ký tài khoản miễn phí tại [https://cron-job.org](https://cron-job.org).
-2. Vào mục **Cronjobs** -> Chọn **Create Cronjob**.
-3. Điền các thông tin sau:
-   - **Title**: `Expire Shop Orders`
-   - **URL**: `https://your-domain.vercel.app/api/cron/expire-orders?secret=YOUR_CRON_SECRET`
-   - **Schedule**: Chọn **User-defined** -> Chọn **Every 5 minutes** (hoặc `*/5 * * * *`).
-   - **Request Method**: `GET` hoặc `POST`.
-   - **Request Headers** (tùy chọn nếu không truyền qua URL):
-     - `Authorization: Bearer YOUR_CRON_SECRET`
-4. Tại tab **Notifications**: Bật thông báo qua email khi job bị lỗi liên tiếp.
-5. Nhấn **Save**. Job sẽ tự động kích hoạt đều đặn mỗi 5 phút.
+Trên hạ tầng chạy được tiến trình Node.js lâu dài, có thể dùng:
 
----
-
-### Phương án 2: Dùng GitHub Actions Workflow (Có sẵn trong Repository)
-Repository đã được tích hợp sẵn workflow `.github/workflows/expire-orders-cron.yml`.
-
-1. Vào repository trên GitHub -> Chọn tab **Settings** -> **Secrets and variables** -> **Actions**.
-2. Thêm 2 Repository Secrets:
-   - `APP_URL`: URL triển khai thực tế của bạn (ví dụ: `https://shop-qr.vercel.app`).
-   - `CRON_SECRET`: Mã bí mật bạn đã thiết lập trong biến môi trường Vercel.
-3. Workflow sẽ tự động kích hoạt theo lịch `*/5 * * * *`.
-4. Bạn cũng có thể kích hoạt thủ công (Manual Run) trong tab **Actions** -> **Expire Unpaid Orders Cron** -> **Run workflow** để kiểm tra ngay lập tức.
-
-*Lưu ý: GitHub Actions scheduler đôi khi có thể bị trễ vài phút tùy tải hệ thống của GitHub, nhưng hoàn toàn miễn phí.*
-
----
-
-### Phương án 3: Dùng Upstash QStash (Serverless Message Queue & Cron)
-[Upstash QStash](https://upstash.com/docs/qstash/features/schedules) cung cấp 500 tin nhắn/ngày miễn phí, cực kỳ phù hợp cho serverless.
-
-1. Tạo tài khoản tại [console.upstash.com](https://console.upstash.com).
-2. Vào **QStash** -> **Schedules** -> **Create Schedule**.
-3. Cấu hình:
-   - **Destination**: `https://your-domain.vercel.app/api/cron/expire-orders`
-   - **Cron Expression**: `*/5 * * * *`
-   - **Headers**: Thêm header:
-     - Header: `Authorization`
-     - Value: `Bearer YOUR_CRON_SECRET`
-4. Lưu schedule. QStash sẽ gửi request định kỳ tới Vercel endpoint.
-
----
-
-## Cấu hình Vercel (`vercel.json`)
-File `vercel.json` trong dự án đã được điều chỉnh về `0 0 * * *` (chạy 1 lần/ngày lúc nửa đêm) để đóng vai trò fallback và hoàn toàn tuân thủ giới hạn của Vercel Free tier:
-```json
-{
-  "crons": [
-    {
-      "path": "/api/cron/expire-orders",
-      "schedule": "0 0 * * *"
-    }
-  ]
-}
+```sh
+npm run worker:once
+npm run worker:start
 ```
+
+Cần `DATABASE_URL` đúng môi trường. Khoảng nghỉ giữa các vòng mặc định 60 giây,
+điều chỉnh bằng `BACKGROUND_WORKER_INTERVAL_MS`. Worker và cron dùng chung nghiệp
+vụ; an toàn khi chạy trùng nhờ CAS và lease trong PostgreSQL. Chọn một lịch chính
+để tránh truy vấn thừa; không cần chạy đồng thời mọi cơ chế.
+
+## Kiểm tra vận hành
+
+Theo dõi `expiredOrders`, `oldestExpiredOrderLagMs`, `activeOutbox`,
+`oldestActiveOutboxAgeMs`, `failedOutbox` từ endpoint status và các log
+`background_job`. Tuổi outbox đang hoạt động bao gồm retry chưa đến giờ; không
+đồng nhất số liệu này với độ trễ của công việc đã đến hạn.
+
+Thời điểm hủy đơn vẫn giữ **grace 5 phút** sau `expiresAt`. Thời gian thực tế còn
+phụ thuộc lịch scheduler, kích thước backlog và thời gian xử lý từng batch.
