@@ -42,3 +42,8 @@ Vercel mô tả cron là best effort và không tự retry invocation lỗi; pen
 
 Thời gian hủy đơn vẫn gồm expiresAt + grace 5 phút + scheduler/backlog delay.
 Các ngưỡng cảnh báo cần hiệu chỉnh từ dữ liệu thật.
+
+Endpoint cũ `/api/cron/purge-conversations` hỗ trợ POST với Bearer auth, chưa
+được khai báo lịch trong các profile hiện tại. Nếu cần tự dọn hội thoại, thêm
+scheduler riêng và kiểm tra retention policy trước khi bật. Không nhầm endpoint
+chỉ đọc status với các processor có ghi dữ liệu.

@@ -1,5 +1,8 @@
-# BẢN ĐẶC TẢ USE CASE CHUẨN MÔ HÌNH HÓA YÊU CẦU
-## HỆ THỐNG THƯƠNG MẠI ĐIỆN TỬ BÁN LẺ VÀ THANH TOÁN TỰ ĐỘNG
+# BẢN ĐẶC TẢ USE CASE CHUẨN MÔ HÌNH HÓA YÊU CẦU (REQUIREMENTS MODELING)
+
+> **Bản nháp theo snapshot 10/2026.** Luồng và tác nhân cần được rà soát với code hiện tại trước khi dùng trong báo cáo. Xem [hướng dẫn tài liệu học thuật](README.md).
+
+## HỆ THỐNG THƯƠNG MẠI ĐIỆN TỬ SHOP-QR-PAYMENT (SHOP.)
 
 > **Tài liệu tham chiếu:** Giáo trình và Bài giảng Phân tích và Thiết kế Hệ thống - Chương 4: Mô hình hóa yêu cầu.  
 > **Quy chuẩn ngôn ngữ học thuật:** Văn bản tuân thủ tuyệt đối quy định: các từ ngữ tiếng Anh duy nhất được phép sử dụng trong toàn bộ tài liệu là **use case**, **actor**, **actions of human** và **actions of system**. Toàn bộ các tiêu đề, cấu trúc thuộc tính, tên tác nhân và diễn giải quy trình đều được chuẩn hóa hoàn toàn bằng tiếng Việt.

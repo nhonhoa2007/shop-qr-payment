@@ -270,4 +270,3 @@ export class RedisClient {
 }
 
 export const redis = new RedisClient();
-
