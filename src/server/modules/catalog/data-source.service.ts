@@ -1,3 +1,4 @@
+import {invalidateEvidenceCache} from '@server/modules/intelligence/sources.service';
 import { prisma } from '@server/database/prisma';
 import { redis } from '@server/infrastructure/redis';
 import type { DataSourceType, SourceStatus } from '@shared/types/catalog';
@@ -176,9 +177,7 @@ export async function transitionDataSource(
     },
   });
 
-  if (input.targetStatus === 'REVOKED') {
-    await redis.delPattern('compat:*');
-  }
+  await Promise.all([invalidateEvidenceCache(),redis.delPattern('compat:*')]);
 
   return updated;
 }
@@ -208,7 +207,7 @@ export async function updateDataSourcePayloadOrChecksum(
     newStatus = 'MAPPING_REVIEW';
   }
 
-  return await db.dataSource.update({
+  const updated=await db.dataSource.update({
     where: { id },
     data: {
       ...(update.checksum !== undefined ? { checksum: update.checksum } : {}),
@@ -216,4 +215,6 @@ export async function updateDataSourcePayloadOrChecksum(
       status: newStatus,
     },
   });
+  await Promise.all([invalidateEvidenceCache(),redis.delPattern('compat:*')]);
+  return updated;
 }

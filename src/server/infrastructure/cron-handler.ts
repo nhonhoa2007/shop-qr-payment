@@ -1,12 +1,14 @@
+import { withRequestMetrics } from './request-metrics';
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { verifyCronAuth } from './cron-auth';
 import { runBackgroundJob, type BackgroundJob } from './background-job';
 
 export function createCronJobHandler<T extends object>(job: BackgroundJob<T>, errorMessage: string) {
-  return async (req: Request) => {
+  const route=job.name==='telegram-outbox'?'process-telegram-outbox':job.name==='reports'?'process-background-jobs':job.name;
+  return withRequestMetrics(`/api/cron/${route}`,async (req: Request) => {
     if (!verifyCronAuth(req)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401,headers:{'cache-control':'no-store'} });
     }
     const requestId = randomUUID();
     const start = performance.now();
@@ -18,5 +20,5 @@ export function createCronJobHandler<T extends object>(job: BackgroundJob<T>, er
     } catch {
       return NextResponse.json({ error: errorMessage }, { status: 500, headers });
     }
-  };
+  });
 }

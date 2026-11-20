@@ -1,0 +1,40 @@
+{
+  "generatedAt": "2026-11-20T11:29:33.768Z",
+  "runtime": "v22.23.5",
+  "status": "PASS",
+  "checks": [
+    {
+      "case": "operations page and API role boundaries",
+      "status": "PASS"
+    },
+    {
+      "case": "public catalog bounds and operator-only all=true",
+      "status": "PASS"
+    },
+    {
+      "case": "staff order permission and cursor page",
+      "status": "PASS"
+    },
+    {
+      "case": "durable report enqueue, processing and safe result inspection",
+      "status": "PASS"
+    },
+    {
+      "case": "audited retry, stale revision and duplicate-delivery acknowledgment",
+      "status": "PASS"
+    },
+    {
+      "case": "production metrics retain rejection behavior and local pool data",
+      "status": "PASS"
+    },
+    {
+      "case": "existing JWT loses access after demotion and blocking",
+      "status": "PASS"
+    }
+  ],
+  "notes": [
+    "Loopback-only next start, dummy identities and JWT secrets",
+    "No external email, Telegram or payment calls",
+    "SSR HTML and HTTP behavior tested; not a full browser interaction test"
+  ]
+}

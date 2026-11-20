@@ -100,7 +100,7 @@ export function getPreviousRevenueStart(currentStart: Date, range: AnalyticsRang
 export function buildRevenueComparison(
   range: AnalyticsRange,
   currentStart: Date,
-  paidOrders: Array<{ totalAmount: number; createdAt: Date }>
+  paidOrders: Array<{ totalAmount: number; createdAt: Date; orders?: number }>
 ): { current: RevenueTrendItem[]; previous: RevenueTrendItem[] } {
   const previousStart = getPreviousRevenueStart(currentStart, range);
   const currentOrders = paidOrders.filter((order) => order.createdAt >= currentStart);
@@ -270,7 +270,7 @@ export function getVietnameseDayLabel(date: Date): string {
  */
 export function buildRevenueTrend(
   referenceDate: Date,
-  paidOrders: Array<{ totalAmount: number; createdAt: Date }>,
+  paidOrders: Array<{ totalAmount: number; createdAt: Date; orders?: number }>,
   range: AnalyticsRange = '7days'
 ): RevenueTrendItem[] {
   if (range === 'today') {
@@ -296,7 +296,7 @@ export function buildRevenueTrend(
     const item = dailyMap.get(dateKey);
     if (item) {
       item.revenue += order.totalAmount;
-      item.orders += 1;
+      item.orders += order.orders ?? 1;
     }
   }
 
@@ -313,7 +313,7 @@ export function buildRevenueTrend(
  */
 export function buildHourlyRevenueTrend(
   todayDate: Date,
-  paidOrders: Array<{ totalAmount: number; createdAt: Date }>
+  paidOrders: Array<{ totalAmount: number; createdAt: Date; orders?: number }>
 ): RevenueTrendItem[] {
   const hourlyMap = new Map<number, { revenue: number; orders: number }>();
   for (let h = 0; h < 24; h++) {
@@ -331,7 +331,7 @@ export function buildHourlyRevenueTrend(
       const item = hourlyMap.get(h);
       if (item) {
         item.revenue += order.totalAmount;
-        item.orders += 1;
+        item.orders += order.orders ?? 1;
       }
     }
   }
@@ -353,7 +353,7 @@ export function buildHourlyRevenueTrend(
  */
 export function buildMonthlyRevenueTrend(
   startDate: Date,
-  paidOrders: Array<{ totalAmount: number; createdAt: Date }>
+  paidOrders: Array<{ totalAmount: number; createdAt: Date; orders?: number }>
 ): RevenueTrendItem[] {
   const dailyMap = new Map<string, { label: string; revenue: number; orders: number }>();
 
@@ -372,7 +372,7 @@ export function buildMonthlyRevenueTrend(
     const item = dailyMap.get(dateKey);
     if (item) {
       item.revenue += order.totalAmount;
-      item.orders += 1;
+      item.orders += order.orders ?? 1;
     }
   }
 
@@ -392,7 +392,7 @@ const VIETNAMESE_MONTH_LABELS = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8',
  */
 export function buildNewCustomersTrend(
   referenceDate: Date,
-  customers: Array<{ createdAt: Date }>
+  customers: Array<{ createdAt: Date; count?: number }>
 ): CustomerTrendItem[] {
   const monthlyMap = new Map<string, { label: string; count: number }>();
 
@@ -407,7 +407,7 @@ export function buildNewCustomersTrend(
     const key = `${d.getFullYear()}-${d.getMonth()}`;
     const item = monthlyMap.get(key);
     if (item) {
-      item.count += 1;
+      item.count += customer.count ?? 1;
     }
   }
 

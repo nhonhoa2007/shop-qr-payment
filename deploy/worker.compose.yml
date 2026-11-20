@@ -1,0 +1,32 @@
+services:
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile.worker
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 330s
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Set the database connection URL}
+      DATABASE_CONNECTION_LIMIT: ${DATABASE_CONNECTION_LIMIT:-5}
+      BACKGROUND_WORKER_INTERVAL_MS: ${BACKGROUND_WORKER_INTERVAL_MS:-60000}
+      APP_INSTANCE_COUNT: ${APP_INSTANCE_COUNT:-1}
+      REQUIRE_DISTRIBUTED_REDIS: ${REQUIRE_DISTRIBUTED_REDIS:-true}
+      UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:?Configure shared Redis}
+      UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:?Configure shared Redis}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Configure Telegram delivery}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:?Configure Telegram destination}
+      PUSHER_APP_ID: ${PUSHER_APP_ID:-}
+      NEXT_PUBLIC_PUSHER_KEY: ${NEXT_PUBLIC_PUSHER_KEY:-}
+      PUSHER_SECRET: ${PUSHER_SECRET:-}
+      NEXT_PUBLIC_PUSHER_CLUSTER: ${NEXT_PUBLIC_PUSHER_CLUSTER:-ap1}

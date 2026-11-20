@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import { redis } from '@server/infrastructure/redis';
+import { reserveRemoteAiBudget,settleRemoteAiBudget,releaseRemoteAiBudget } from './quota-redis';
 
 export interface BudgetInput {
   userId?: string;
@@ -27,6 +28,8 @@ export interface BudgetLease {
   reservedTokens: number;
   expiresAt: number;
   settled?: boolean;
+  backend?: 'REDIS_V1';
+  bucket?: string;
 }
 
 export interface Usage {
@@ -73,13 +76,17 @@ function getHourBucket(now: number): string {
 }
 
 export async function reserveAiBudget(input: BudgetInput): Promise<BudgetLease> {
-  const now = input.now || Date.now();
+  const now = input.now ?? Date.now();
   const bucket = getHourBucket(now);
   const leaseId = `lease_${crypto.randomUUID()}`;
-  const reservedTokens = input.estimatedTokens || currentConfig.defaultEstimatedTokens;
+  const reservedTokens = input.estimatedTokens ?? currentConfig.defaultEstimatedTokens;
   const expiresAt = now + currentConfig.leaseTtlSeconds * 1000;
 
   try {
+    if (!Number.isSafeInteger(reservedTokens) || reservedTokens < 1 || !Number.isFinite(now)) throw new Error('Invalid AI budget');
+    if (redis.isRemoteConfigured()) return await reserveRemoteAiBudget(input,currentConfig,
+      {leaseId,granted:false,ip:input.ip,userId:input.userId,anonymousTokenHash:input.anonymousTokenHash,reservedTokens,expiresAt},bucket);
+    if (process.env.REQUIRE_DISTRIBUTED_REDIS === 'true') throw new Error('Shared Redis is required');
     // 1. Check IP request quota
     const ipKey = `ai:quota:req:ip:${input.ip}:${bucket}`;
     const ipCount = await redis.incr(ipKey);
@@ -198,6 +205,10 @@ export async function reserveAiBudget(input: BudgetInput): Promise<BudgetLease> 
 
 export async function settleAiBudget(lease: BudgetLease, usage: Usage): Promise<void> {
   if (!lease.granted || lease.settled) return;
+  if (lease.backend === 'REDIS_V1') {
+    try { await settleRemoteAiBudget(lease,usage); } catch { console.error('[AI Quota Engine] Shared settlement unavailable'); }
+    return;
+  }
 
   try {
     const key = `ai:quota:lease:${lease.leaseId}`;
@@ -223,6 +234,10 @@ export async function settleAiBudget(lease: BudgetLease, usage: Usage): Promise<
 
 export async function releaseAiBudget(lease: BudgetLease): Promise<void> {
   if (!lease.granted || lease.settled) return;
+  if (lease.backend === 'REDIS_V1') {
+    try { await releaseRemoteAiBudget(lease); } catch { console.error('[AI Quota Engine] Shared release unavailable'); }
+    return;
+  }
 
   try {
     const key = `ai:quota:lease:${lease.leaseId}`;

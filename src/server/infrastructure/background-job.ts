@@ -1,3 +1,4 @@
+import { operationalMetrics } from './operational-metrics';
 export interface BackgroundJob<T extends object = Record<string, unknown>> {
   name: string;
   version: number;
@@ -30,6 +31,7 @@ export async function runBackgroundJob<T extends object>(
   } catch (error) {
     report({ event: 'background_job', ...(options.requestId ? { requestId: options.requestId } : {}),
       job: job.name, version: job.version, status: 'failed', durationMs: Math.max(0, now() - start) });
+    operationalMetrics.record('job', job.name, Math.max(0, now() - start), true);
     throw error;
   }
   const counts = Object.fromEntries(Object.entries(result).filter(([, value]) =>
@@ -39,6 +41,7 @@ export async function runBackgroundJob<T extends object>(
   report({ event: 'background_job', ...(options.requestId ? { requestId: options.requestId } : {}),
     job: job.name, version: job.version, status: failed ? 'failed' : 'completed',
     durationMs: Math.max(0, now() - start), counts });
+  operationalMetrics.record('job', job.name, Math.max(0, now() - start), failed);
   if (failed) throw new Error('Background job reported failed operations');
   return result;
 }

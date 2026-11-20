@@ -112,3 +112,14 @@ jobs:
 
       - name: Read-Only Financial & Money Reconciliation Check
         run: node --experimental-strip-types --import ./tests/register-alias.mjs scripts/reconcile-money.ts
+
+  worker-image-gate:
+    name: Independent Worker Image
+    runs-on: ubuntu-latest
+    needs: static-and-unit-gates
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build worker image without publishing
+        run: docker build --file Dockerfile.worker --tag shop-qr-worker:verification .

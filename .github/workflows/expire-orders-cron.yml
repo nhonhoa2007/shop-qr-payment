@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        endpoint: [expire-orders, process-telegram-outbox]
+        endpoint: [expire-orders, process-telegram-outbox, process-background-jobs]
     steps:
       - name: Trigger authenticated background job
         env:

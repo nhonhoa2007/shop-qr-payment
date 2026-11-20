@@ -1,4 +1,4 @@
-import { randomUUID as nodeRandomUUID } from 'node:crypto';
+import { processDurableJobs } from '@server/modules/background-jobs/durable-job.engine';
 import { Prisma } from '@prisma/client';
 import {
   formatNewOrderMessage,
@@ -11,7 +11,6 @@ import { prisma } from '@server/database/prisma';
 import { pusherServer } from '@server/infrastructure/pusher';
 import {
   createTelegramOutboxDocument,
-  getNextTelegramAttempt,
   getTelegramOutboxOperationKey,
 } from '@server/modules/telegram/telegram-outbox.policy';
 import {
@@ -28,6 +27,7 @@ export interface TelegramOutboxEnqueueClient {
   adminAuditLog: {
     findUnique(args: { where: { operationKey: string } }): Promise<AdminAuditLogRecord | null>;
     create(args: { data: Record<string, unknown> }): Promise<AdminAuditLogRecord>;
+    createMany?(args: Record<string, unknown>): Promise<{ count: number }>;
   };
 }
 
@@ -93,9 +93,7 @@ export async function enqueueTelegramOutbox(
     input.now
   );
 
-  try {
-    const created = await tx.adminAuditLog.create({
-      data: {
+  const data = {
         operationKey,
         actorId: 'system:telegram',
         actorEmail: null,
@@ -112,8 +110,15 @@ export async function enqueueTelegramOutbox(
         } as Prisma.InputJsonValue,
         ipAddress: null,
         userAgent: null,
-      },
-    });
+  };
+  if (tx.adminAuditLog.createMany) {
+    const inserted = await tx.adminAuditLog.createMany({ data: [data], skipDuplicates: true });
+    const row = await tx.adminAuditLog.findUnique({ where: { operationKey } });
+    if (!row) throw new Error('Outbox insert could not be read');
+    return { id: row.id, created: inserted.count === 1 };
+  }
+  try {
+    const created = await tx.adminAuditLog.create({ data });
     return { id: created.id, created: true };
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error;
@@ -228,7 +233,8 @@ function jsonEquals(value: unknown): Prisma.JsonFilter {
 }
 
 function boundedError(result: TelegramApiResponse): string {
-  const category = result.failureKind || 'TELEGRAM_API';
+  const kind=result.failureKind || 'TELEGRAM_API';
+  const category = result.httpStatus ? `${kind}_${result.httpStatus}` : kind;
   const description = (result.description || 'Telegram delivery failed').slice(0, 400);
   return `${category}: ${description}`.slice(0, 500);
 }
@@ -323,20 +329,6 @@ async function alertAdminsOnce(
   }
 }
 
-function isDue(document: TelegramOutboxDocumentV1, now: Date): boolean {
-  if (
-    (document.status === 'PENDING' || document.status === 'RETRY') &&
-    (Date.parse(document.nextAttemptAt) <= now.getTime() || Date.parse(document.expiresAt) <= now.getTime())
-  ) {
-    return true;
-  }
-  return (
-    document.status === 'PROCESSING' &&
-    document.leaseExpiresAt !== null &&
-    Date.parse(document.leaseExpiresAt) <= now.getTime()
-  );
-}
-
 function malformedFailedDocument(row: TelegramOutboxRow, now: Date): TelegramOutboxDocumentV1 {
   const metadata = getMetadata(row);
   return {
@@ -360,199 +352,24 @@ function malformedFailedDocument(row: TelegramOutboxRow, now: Date): TelegramOut
 }
 
 export async function processTelegramOutbox(
-  options: ProcessTelegramOutboxOptions = {}
+  options: ProcessTelegramOutboxOptions = {},
 ): Promise<TelegramOutboxProcessResult> {
   const db = options.db ?? (prisma as unknown as TelegramOutboxWorkerClient);
   const sender = options.sender ?? sendTelegramMessage;
-  const clock = options.now ?? (() => new Date());
-  const makeLeaseToken = options.randomUUID ?? nodeRandomUUID;
   const pusher = options.pusher ?? pusherServer;
-  const timeBudgetMs = options.timeBudgetMs ?? 20_000;
-  if (!Number.isSafeInteger(timeBudgetMs) || timeBudgetMs < 1 || timeBudgetMs > 60_000) {
-    throw new RangeError('Outbox timeBudgetMs must be between 1 and 60000');
-  }
-  const deadline = performance.now() + timeBudgetMs;
-  const queryTime = clock().toISOString();
-  const batchSize = options.batchSize ?? 50;
-  if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 200) {
-    throw new RangeError('Outbox batchSize must be an integer between 1 and 200');
-  }
-  const activeRows = await db.adminAuditLog.findMany({
-    where: {
-      action: 'TELEGRAM_OUTBOX',
-      OR: [
-        ...['PENDING', 'RETRY'].map((status) => ({
-          AND: [
-            { afterState: { path: ['status'], equals: status } },
-            { OR: [
-              { afterState: { path: ['nextAttemptAt'], lte: queryTime } },
-              { afterState: { path: ['expiresAt'], lte: queryTime } },
-            ] },
-          ],
-        })),
-        { AND: [
-          { afterState: { path: ['status'], equals: 'PROCESSING' } },
-          { afterState: { path: ['leaseExpiresAt'], lte: queryTime } },
-        ] },
-        { AND: [
-          { afterState: { path: ['status'], equals: 'FAILED' } },
-          { afterState: { path: ['adminAlertedAt'], equals: Prisma.JsonNull } },
-        ] },
-      ],
-    } satisfies Prisma.AdminAuditLogWhereInput,
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: batchSize,
-  });
-  // Keep a small validation window so malformed documents still fail closed,
-  // while the active-status query prevents old terminal rows from starving work.
-  const validationRows = await db.adminAuditLog.findMany({
-    where: { action: 'TELEGRAM_OUTBOX' },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: batchSize,
-  });
-  const rows = Array.from(
-    new Map([...activeRows, ...validationRows].map((row) => [row.id, row])).values()
-  );
-  const result: TelegramOutboxProcessResult = {
-    scanned: rows.length,
-    claimed: 0,
-    sent: 0,
-    retried: 0,
-    failed: 0,
-    skipped: 0,
-  };
-
-  for (const [index, row] of rows.entries()) {
-    if (performance.now() >= deadline) { result.skipped += rows.length - index; break; }
-    const now = clock();
-    const current = parseTelegramOutboxDocument(row.afterState);
-    if (!current) {
-      const failedDocument = malformedFailedDocument(row, now);
-      const marked = await db.adminAuditLog.updateMany({
-        where: { id: row.id, afterState: jsonEquals(row.afterState) },
-        data: {
-          afterState: failedDocument as unknown as Prisma.InputJsonValue,
-          reason: failedDocument.lastError,
-        },
-      });
-      if (marked.count === 1) {
-        result.failed += 1;
-        await alertAdminsOnce(db, row, failedDocument, now, pusher);
-      } else {
-        result.skipped += 1;
-      }
-      continue;
-    }
-
-    if (current.status === 'FAILED' && !current.adminAlertedAt) {
-      await alertAdminsOnce(db, row, current, now, pusher);
-      result.skipped += 1;
-      continue;
-    }
-
-    if (!isDue(current, now)) {
-      result.skipped += 1;
-      continue;
-    }
-
-    if (Date.parse(current.expiresAt) <= now.getTime()) {
-      const expiredDocument: TelegramOutboxDocumentV1 = {
-        ...current, status: 'FAILED', leaseToken: null, leaseExpiresAt: null,
-        lastError: 'EXPIRED: Telegram delivery window elapsed',
-      };
-      const marked = await db.adminAuditLog.updateMany({
-        where: { id: row.id, afterState: jsonEquals(current) },
-        data: { afterState: expiredDocument as unknown as Prisma.InputJsonValue, reason: expiredDocument.lastError },
-      });
-      if (marked.count === 1) {
-        result.failed += 1;
-        await alertAdminsOnce(db, row, expiredDocument, now, pusher);
-      } else result.skipped += 1;
-      continue;
-    }
-
-    const leaseToken = makeLeaseToken();
-    const claimedDocument: TelegramOutboxDocumentV1 = {
-      ...current,
-      status: 'PROCESSING',
-      attemptCount: current.attemptCount + 1,
-      firstAttemptAt: current.firstAttemptAt ?? now.toISOString(),
-      lastAttemptAt: now.toISOString(),
-      leaseToken,
-      leaseExpiresAt: new Date(now.getTime() + 2 * 60_000).toISOString(),
-    };
-    const claimed = await db.adminAuditLog.updateMany({
-      where: { id: row.id, afterState: jsonEquals(current) },
-      data: { afterState: claimedDocument as unknown as Prisma.InputJsonValue },
-    });
-    if (claimed.count !== 1) {
-      result.skipped += 1;
-      continue;
-    }
-    result.claimed += 1;
-
-    let delivery: TelegramApiResponse;
-    try {
-      delivery = await sender(claimedDocument.payload);
-    } catch {
-      delivery = { ok: false, failureKind: 'NETWORK', description: 'Sender failed' };
-    }
-    const completedAt = clock();
-    if (delivery.ok) {
-      const sentDocument: TelegramOutboxDocumentV1 = {
-        ...claimedDocument,
-        status: 'SENT',
-        leaseToken: null,
-        leaseExpiresAt: null,
-        sentAt: completedAt.toISOString(),
-        telegramMessageId: delivery.messageId ?? null,
-        lastError: null,
-      };
-      const completed = await db.adminAuditLog.updateMany({
-        where: { id: row.id, afterState: jsonEquals(claimedDocument) },
-        data: {
-          afterState: sentDocument as unknown as Prisma.InputJsonValue,
-          reason: null,
-        },
-      });
-      if (completed.count === 1) result.sent += 1;
-      else result.skipped += 1;
-      continue;
-    }
-
-    const lastError = boundedError(delivery);
-    const nextAttempt = getNextTelegramAttempt(
-      claimedDocument.attemptCount,
-      completedAt,
-      new Date(claimedDocument.expiresAt),
-      delivery.retryAfterSeconds
-    );
-    const failedDocument: TelegramOutboxDocumentV1 = {
-      ...claimedDocument,
-      status: nextAttempt ? 'RETRY' : 'FAILED',
-      nextAttemptAt: nextAttempt?.toISOString() ?? claimedDocument.nextAttemptAt,
-      leaseToken: null,
-      leaseExpiresAt: null,
-      lastError,
-    };
-    const failed = await db.adminAuditLog.updateMany({
-      where: { id: row.id, afterState: jsonEquals(claimedDocument) },
-      data: {
-        afterState: failedDocument as unknown as Prisma.InputJsonValue,
-        reason: lastError,
-      },
-    });
-    if (failed.count !== 1) {
-      result.skipped += 1;
-      continue;
-    }
-    if (nextAttempt) {
-      result.retried += 1;
-    } else {
-      result.failed += 1;
-      await alertAdminsOnce(db, row, failedDocument, now, pusher);
-    }
-  }
-
-  return result;
+  const result = await processDurableJobs(db, {
+    action: 'TELEGRAM_OUTBOX', parse: parseTelegramOutboxDocument,
+    malformed: malformedFailedDocument,
+    dispatch: async (document) => {
+      const response = await sender(document.payload);
+      return { ok: response.ok, result: response.messageId ?? null,
+        error: response.ok ? undefined : boundedError(response), retryAfterSeconds: response.retryAfterSeconds };
+    },
+    complete: (document, delivery, now) => ({ ...document, status: 'SENT', leaseToken: null,
+      leaseExpiresAt: null, sentAt: now.toISOString(), telegramMessageId: delivery.result as number | null, lastError: null }),
+    needsAlert: (document) => document.adminAlertedAt === null,
+    onFailure: (row, document, now) => alertAdminsOnce(db, row, document, now, pusher),
+  }, options);
+  return { scanned: result.scanned, claimed: result.claimed, sent: result.completed,
+    retried: result.retried, failed: result.failed, skipped: result.skipped };
 }

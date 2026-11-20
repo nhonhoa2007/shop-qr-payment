@@ -1,6 +1,9 @@
+import { flushPoolMetrics } from '@server/infrastructure/pool-metrics';
+import { operationalMetrics } from '@server/infrastructure/operational-metrics';
 import { runBackgroundJob, type BackgroundJob } from '@server/infrastructure/background-job';
 import { prisma } from '@server/database/prisma';
 import { processExpiredOrders } from '@server/modules/inventory/inventory.service';
+import { processBackgroundQueue } from './durable-job.service';
 import { processTelegramOutbox } from '@server/modules/telegram/telegram-outbox.service';
 
 export const backgroundJobs: BackgroundJob[] = [
@@ -13,6 +16,7 @@ export const backgroundJobs: BackgroundJob[] = [
     isFailure: (result) => typeof result.failed === 'number' && result.failed > 0,
   },
   { name: 'telegram-outbox', version: 1, run: async () => ({ ...await processTelegramOutbox() }) },
+  { name: 'reports', version: 1, run: async () => ({ ...await processBackgroundQueue() }) },
 ];
 
 // Sequential jobs bound database pressure. A failed job must not prevent the
@@ -31,5 +35,6 @@ export async function runBackgroundCycle(
       results.push({ job: job.name, success: false });
     }
   }
+  await Promise.allSettled([operationalMetrics.flush(),flushPoolMetrics()]);
   return { success: results.every((result) => result.success), results };
 }

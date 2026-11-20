@@ -1,3 +1,4 @@
+import { quotaUnavailableResponse } from '@server/infrastructure/rate-limit-response';
 import { NextResponse } from 'next/server';
 import { reverseGeocodeCoordinates, resolveLocationByIp, type ReverseGeocodeResult } from '@server/modules/shipping/geocoding.service';
 import { checkDistributedRateLimit, getClientIp } from '@server/infrastructure/rate-limit';
@@ -34,6 +35,8 @@ export async function POST(req: Request) {
     const clientIp = getClientIp(req);
     const rateLimit = await checkDistributedRateLimit(`reverse-geocode:${clientIp}`, 30, 60_000);
     if (!rateLimit.allowed) {
+      const unavailable = quotaUnavailableResponse(rateLimit);
+      if (unavailable) return unavailable;
       return NextResponse.json(
         { success: false, error: 'Bạn đang yêu cầu định vị quá nhanh. Vui lòng thử lại sau.' },
         { status: 429, headers: { 'Retry-After': '60' } }

@@ -1,0 +1,44 @@
+{
+  "generatedAt": "2026-11-20T10:43:31.526Z",
+  "runtime": "v22.23.5",
+  "dataset": "optimization-benchmark.json fixture",
+  "connectionLimit": 5,
+  "results": [
+    {
+      "concurrency": 1,
+      "requests": 80,
+      "failures": 0,
+      "totalMs": 190.170059,
+      "requestsPerSecond": 420.67610653683397,
+      "p95Ms": 5.109442000000001
+    },
+    {
+      "concurrency": 5,
+      "requests": 80,
+      "failures": 0,
+      "totalMs": 54.615993,
+      "requestsPerSecond": 1464.7724156548795,
+      "p95Ms": 11.458956
+    },
+    {
+      "concurrency": 10,
+      "requests": 80,
+      "failures": 0,
+      "totalMs": 47.04575199999999,
+      "requestsPerSecond": 1700.472340201938,
+      "p95Ms": 16.766479000000004
+    }
+  ],
+  "totalDatabaseQueries": 198,
+  "pool": {
+    "prisma_client_queries_active": 0,
+    "prisma_client_queries_wait": 0,
+    "prisma_pool_connections_busy": 0,
+    "prisma_pool_connections_idle": 5,
+    "prisma_pool_connections_open": 5
+  },
+  "limitations": [
+    "In-process mixed service calls, not an HTTP network throughput test",
+    "Synthetic local data; no production SLO claim"
+  ]
+}

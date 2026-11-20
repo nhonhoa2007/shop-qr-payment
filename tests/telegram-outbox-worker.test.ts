@@ -342,3 +342,9 @@ it('recovers a failed delivery alert after the previous alert transaction failed
   await processTelegramOutbox(options);
   assert.equal(db.notifications.length, 2);
 });
+
+it('quarantines an inconsistent PROCESSING document without a recoverable lease',async()=>{
+  const row=pendingRow();(row.afterState as {status:string}).status='PROCESSING';const db=createFakeDb([row]);let sent=false;
+  const result=await processTelegramOutbox({db,now:()=>new Date('2026-10-20T00:00:00.000Z'),sender:async()=>{sent=true;return {ok:true};},pusher:{trigger:async()=>undefined}});
+  assert.equal(result.failed,1);assert.equal(sent,false);assert.equal((db.rows[0].afterState as {status:string}).status,'FAILED');
+});

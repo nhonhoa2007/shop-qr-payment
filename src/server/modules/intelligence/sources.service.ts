@@ -1,3 +1,4 @@
+import {readVersionedCache,writeVersionedCache,bumpCacheVersion} from '@server/infrastructure/versioned-cache';
 import { prisma } from '@server/database/prisma.ts';
 import {
   isEvidenceApplicable,
@@ -77,6 +78,7 @@ function buildCacheKey(query: EvidenceQuery): string {
  * Xóa cache bằng chứng khi có sự kiện active hoặc revoke DataSource
  */
 export async function invalidateEvidenceCache(productId?: string): Promise<void> {
+  await bumpCacheVersion('catalog');
   if (!productId) {
     evidenceCache.clear();
     return;
@@ -96,7 +98,19 @@ export async function listActiveEvidence(
   dbClient?: IntelligenceDb
 ): Promise<EvidenceRecord[]> {
   const cacheKey = buildCacheKey(query);
-  const cached = evidenceCache.get(cacheKey);
+  const shared=!dbClient||dbClient===(prisma as unknown as IntelligenceDb);
+  const ticket=shared?await readVersionedCache<EvidenceRecord[]>('catalog',`evidence:${cacheKey}`):null;
+  if(ticket?.value){
+    // Governance revocation must remain authoritative even if cache invalidation
+    // failed between the DB commit and the Redis version bump.
+    const current=await prisma.dataSource.findMany({where:{id:{in:ticket.value.map(source=>source.id)},status:'ACTIVE'},
+      select:{id:true,version:true,checksum:true,license:true,market:true,isSynthetic:true}});
+    if(current.length===ticket.value.length&&ticket.value.every(source=>{
+      const row=current.find(row=>row.id===source.id);return row&&row.version===source.version&&row.checksum===source.checksum&&
+        row.license===source.license&&row.market===source.market&&row.isSynthetic===source.isSynthetic;
+    }))return ticket.value;
+  }
+  const cached = !shared?evidenceCache.get(cacheKey):undefined;
   const now = Date.now();
 
   if (cached && cached.expiresAt > now) {
@@ -189,10 +203,8 @@ export async function listActiveEvidence(
   }
 
   // Cache results
-  evidenceCache.set(cacheKey, {
-    records,
-    expiresAt: now + CACHE_TTL_MS,
-  });
+  if(ticket)await writeVersionedCache(ticket,records,Math.ceil(CACHE_TTL_MS/1000));
+  else evidenceCache.set(cacheKey,{records,expiresAt:now+CACHE_TTL_MS});
 
   return records;
 }

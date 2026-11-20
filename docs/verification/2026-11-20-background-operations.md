@@ -1,5 +1,8 @@
 # Kiểm tra tối ưu tác vụ nền — 2026-11-20
 
+> Báo cáo lịch sử cho đợt nền tảng `29290f6`. Báo cáo hoàn thiện và review mới
+> nằm tại [optimization-review.md](optimization-review.md).
+
 ## Phạm vi và nhánh
 
 - Worktree: `/home/nhonhoa/orca/workspaces/shop-qr-payment/optimizeProject`.

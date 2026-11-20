@@ -64,12 +64,13 @@ it('rejects unbounded, fractional or invalid batch sizes before accessing storag
 it('yields between transactions when its time budget is exhausted', async () => {
   const fake = fixture(['expired', 'expired']);
   const original = fake.db.$transaction.bind(fake.db);
+  let elapsed=0;
   fake.db.$transaction = (async (...args: Parameters<typeof original>) => {
     const result = await (original as (...args: unknown[]) => Promise<unknown>)(...args);
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    elapsed=25;
     return result;
   }) as typeof fake.db.$transaction;
-  const result = await processExpiredOrders(fake.db, { timeBudgetMs: 10 });
+  const result = await processExpiredOrders(fake.db, { timeBudgetMs: 10,monotonicNow:()=>elapsed });
   assert.equal(result.expiredCount, 1);
   assert.equal(result.scanned, 1);
   assert.equal(result.hasMore, true);

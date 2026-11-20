@@ -1,9 +1,11 @@
 import { setTimeout } from 'node:timers/promises';
+import { runtimeConfigurationIssues } from '../src/server/infrastructure/runtime-config.ts';
 
 async function main() {
   const args = process.argv.slice(2);
   if (args.some((arg) => arg !== '--watch')) throw new Error('Usage: process-background-jobs.ts [--watch]');
-  if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL is required for the background worker');
+  const issues = runtimeConfigurationIssues(process.env,'worker');
+  if (issues.length) { console.error(JSON.stringify({event:'worker_configuration',issues})); throw new Error('Invalid worker configuration'); }
   const intervalMs = Number(process.env.BACKGROUND_WORKER_INTERVAL_MS ?? 60_000);
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1_000 || intervalMs > 3_600_000) {
     throw new Error('BACKGROUND_WORKER_INTERVAL_MS must be between 1000 and 3600000');

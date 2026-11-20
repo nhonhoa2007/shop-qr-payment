@@ -1,3 +1,4 @@
+import { quotaUnavailableResponse } from '@server/infrastructure/rate-limit-response';
 import { NextResponse } from 'next/server';
 import { hashPassword } from '@server/modules/auth/password-hash.service';
 import { prisma } from '@server/database/prisma';
@@ -19,6 +20,8 @@ export async function POST(req: Request) {
     const clientIp = getClientIp(req);
     const rateLimit = await checkDistributedRateLimit(`register:${clientIp}`, 5, 60_000);
     if (!rateLimit.allowed) {
+      const unavailable = quotaUnavailableResponse(rateLimit);
+      if (unavailable) return unavailable;
       return NextResponse.json(
         { error: 'Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 1 phút.' },
         { status: 429 }

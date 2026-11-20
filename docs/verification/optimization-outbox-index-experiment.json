@@ -1,0 +1,16 @@
+{
+  "fixture": {
+    "terminal": 20000,
+    "due": 10
+  },
+  "samples": 30,
+  "index": "AdminAuditLog_action_state_created_id_idx",
+  "before": {
+    "meanMs": 15.175807333333356,
+    "p95Ms": 17.242760999999973
+  },
+  "after": {
+    "meanMs": 14.867142766666666,
+    "p95Ms": 16.367447999999968
+  }
+}

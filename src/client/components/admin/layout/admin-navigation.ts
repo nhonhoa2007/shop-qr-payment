@@ -2,7 +2,7 @@ import type React from 'react';
 import { canAccessAdminPage } from '@shared/admin-page-access';
 import {
   LayoutDashboard, Package, Truck, Boxes, CreditCard, Tag, Users,
-  Star, MessageSquare, ShieldCheck, RotateCcw, History,
+  Star, MessageSquare, ShieldCheck, RotateCcw, History, Activity,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -20,6 +20,7 @@ export interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   { title: 'Tổng quan', items: [
     { name: 'Bảng điều khiển', href: '/admin', icon: LayoutDashboard, exact: true },
+    { name: 'Vận hành hệ thống', href: '/admin/operations', icon: Activity },
   ] },
   { title: 'Bán hàng & Kho', items: [
     { name: 'Đơn hàng', href: '/admin/orders', icon: Package },

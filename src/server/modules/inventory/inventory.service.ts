@@ -213,6 +213,7 @@ export async function quarantineReturnedStock(
 export interface OrderExpiryOptions {
   batchSize?: number;
   timeBudgetMs?: number;
+  monotonicNow?: () => number;
   now?: Date;
 }
 
@@ -238,7 +239,8 @@ export async function processExpiredOrders(
   if (!Number.isSafeInteger(timeBudgetMs) || timeBudgetMs < 1 || timeBudgetMs > 60_000) {
     throw new RangeError('Expiry timeBudgetMs must be between 1 and 60000');
   }
-  const deadline = performance.now() + timeBudgetMs;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const deadline = monotonicNow() + timeBudgetMs;
   const now = options.now ?? new Date();
   const expiryCutoff = new Date(now.getTime() - PAYMENT_EXPIRY_GRACE_MS);
   if (!Number.isFinite(expiryCutoff.getTime())) throw new RangeError('Invalid expiry cutoff');
@@ -258,7 +260,7 @@ export async function processExpiredOrders(
   };
 
   for (const order of orders) {
-    if (performance.now() >= deadline) { result.hasMore = true; break; }
+    if (monotonicNow() >= deadline) { result.hasMore = true; break; }
     result.scanned += 1;
     try {
       const expired = await prisma.$transaction(async (tx) => {

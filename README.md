@@ -52,3 +52,10 @@ Các script liên quan:
 - `docs/adr/2026-10-17-compact-prisma-model-budget.md`: quyết định về schema.
 - `prisma/schema.prisma`: schema hiện hành.
 - `prisma/data/electronics-catalog.json`: dữ liệu catalog mẫu.
+
+## Vận hành và tối ưu
+
+- [Hướng dẫn triển khai tối ưu](docs/architecture/OPTIMIZATION_IMPLEMENTATION.md)
+- [Checklist phạm vi](docs/architecture/OPTIMIZATION_CHECKLIST.md)
+- [Báo cáo review tổng thể](docs/verification/optimization-review.md)
+- `npm run ops:check -- worker` kiểm tra cấu hình trước khi chạy worker.

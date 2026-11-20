@@ -232,8 +232,6 @@ export async function reverseGeocodeCoordinates(
 
     // Provider 1: OpenStreetMap Nominatim
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
 
       const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
         lat
@@ -244,9 +242,8 @@ export async function reverseGeocodeCoordinates(
           'User-Agent': 'ShopQRPayment/1.0 (nhonhoa.developer@gmail.com)',
           Accept: 'application/json',
         },
-        signal: controller.signal,
+        signal: AbortSignal.timeout(4000),
       });
-      clearTimeout(timeout);
 
       if (res.ok) {
         const data = await res.json();
@@ -274,15 +271,12 @@ export async function reverseGeocodeCoordinates(
     // Provider 2: BigDataCloud Reverse Geocode (Nhanh và không bị giới hạn)
     if (!rawProvince && !rawCity && !rawState) {
       try {
-        const bdcController = new AbortController();
-        const bdcTimeout = setTimeout(() => bdcController.abort(), 3500);
 
         const bdcUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
           lat
         )}&longitude=${encodeURIComponent(lon)}&localityLanguage=vi`;
 
-        const bdcRes = await fetch(bdcUrl, { signal: bdcController.signal });
-        clearTimeout(bdcTimeout);
+        const bdcRes = await fetch(bdcUrl, { signal: AbortSignal.timeout(3500) });
 
         if (bdcRes.ok) {
           const bdcData = await bdcRes.json();
@@ -431,11 +425,8 @@ export async function resolveLocationByIp(clientIp?: string): Promise<ReverseGeo
           clientIp
         )}?fields=status,message,country,countryCode,region,regionName,city,lat,lon`;
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
 
-    const res = await fetch(queryUrl, { signal: controller.signal });
-    clearTimeout(timeout);
+    const res = await fetch(queryUrl, { signal: AbortSignal.timeout(4000) });
 
     if (!res.ok) return null;
 
