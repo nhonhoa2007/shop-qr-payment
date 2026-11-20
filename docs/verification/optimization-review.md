@@ -37,11 +37,18 @@ Các vấn đề có nguồn gốc cả ở baseline lẫn trong quá trình tri
 bản sửa nhỏ phát hiện trong review được đưa vào cùng diff cuối, không trình bày
 chúng như lỗ hổng đã khai thác trên hệ thống thật.
 
+## Mốc được kiểm tra
+
+- Implementation: `6959113`.
+- Đồng bộ tài liệu mới từ master: `d197455`, chứa `master` tại `4f69d24`.
+- Sau đồng bộ đã chạy lại verify, schema, TypeScript và production smoke;
+  báo cáo này và acceptance JSON là cập nhật tài liệu sau lượt xác nhận cuối.
+
 ## Kết quả kiểm tra
 
 - Node.js **22.23.5**, tải từ nodejs.org và đối chiếu SHA256, không thay Node hệ thống.
 - `npm run verify`: **PASS** — **1.211 unit**, **93 integration**, **0 fail, 0 skip**;
-  lint **0 lỗi, 648 warning bằng baseline**; architecture **464 module / 1.423 dependency**;
+  lint **0 lỗi, 648 warning bằng baseline**; architecture **465 module / 1.427 dependency**;
   production webpack build và TypeScript PASS.
 - Prisma validate và schema budget PASS: **35 model**, khớp registry, không migration.
 - Bật `COUPON_DATABASE_TEST=1`, `INVENTORY_DATABASE_TEST=1`; PostgreSQL **18.6**
