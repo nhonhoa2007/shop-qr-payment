@@ -1,5 +1,7 @@
+import { fillCacheOnce } from '@server/infrastructure/cache-fill';
+import { queryCatalogSqlPage } from './catalog-sql.service';
 import { prisma } from '@server/database/prisma.ts';
-import { redis } from '@server/infrastructure/redis.ts';
+import { readVersionedCache,writeVersionedCache } from '@server/infrastructure/versioned-cache';
 import { serializeMoneyVnd, parseMoneyVnd } from '@shared/utils/money.ts';
 import type {
   CatalogQuery,
@@ -111,7 +113,7 @@ export function normalizeCatalogQuery(
   const rawPage = raw.page;
   let page = 1;
   if (typeof rawPage === 'number' && Number.isFinite(rawPage)) {
-    page = Math.max(1, Math.floor(rawPage));
+    page = Math.min(1_000_000, Math.max(1, Math.floor(rawPage)));
   }
 
   // Limit clamping: default 12, max 48, min 1
@@ -132,6 +134,7 @@ export function normalizeCatalogQuery(
     typeof raw.search === 'string' && raw.search.trim().length > 0
       ? raw.search.trim()
       : undefined;
+  if (search && search.length > 120) throw new Error('Search must not exceed 120 characters');
 
   // Category
   const category =
@@ -145,6 +148,7 @@ export function normalizeCatalogQuery(
     const cleaned = raw.brand
       .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
       .map((b) => b.trim());
+    if (cleaned.length > 50 || cleaned.some(value=>value.length > 200)) throw new Error('Too many brand filters');
     if (cleaned.length > 0) brand = cleaned;
   }
 
@@ -177,6 +181,7 @@ export function normalizeCatalogQuery(
   // Allowlisted JSON Specs filter
   let specs: Record<string, string[]> | undefined;
   if (raw.specs && typeof raw.specs === 'object' && !Array.isArray(raw.specs)) {
+    if (Object.keys(raw.specs).length > 20) throw new Error('Too many spec filters');
     specs = {};
     const allowedCodes = customAllowedSpecCodes || ALLOWLISTED_SPEC_CODES;
     for (const [code, values] of Object.entries(raw.specs)) {
@@ -186,10 +191,12 @@ export function normalizeCatalogQuery(
       if (!Array.isArray(values)) {
         throw new Error(`Filter values for spec "${code}" must be an array`);
       }
+      if (values.length > 50) throw new Error('Too many spec filter values');
       const cleanedValues = values
         .map((v) => (v === null || v === undefined ? '' : String(v).trim()))
         .filter((v) => v.length > 0);
 
+      if (cleanedValues.some(value=>value.length > 200)) throw new Error('Spec filter value is too long');
       if (cleanedValues.length === 0) {
         throw new Error(`Filter for spec "${code}" must contain at least one valid value`);
       }
@@ -218,23 +225,11 @@ export function normalizeCatalogQuery(
  * Builds a deterministic Redis cache key for catalog queries.
  */
 export function buildCatalogQueryCacheKey(query: NormalizedCatalogQuery): string {
-  const parts: string[] = ['cache:catalog-query'];
-  if (query.category) parts.push(`cat:${query.category}`);
-  if (query.search) parts.push(`q:${encodeURIComponent(query.search)}`);
-  if (query.brand && query.brand.length > 0) parts.push(`br:${[...query.brand].sort().join(',')}`);
-  if (query.segment && query.segment.length > 0) parts.push(`seg:${[...query.segment].sort().join(',')}`);
-  if (query.minPrice !== undefined) parts.push(`min:${query.minPrice.toString()}`);
-  if (query.maxPrice !== undefined) parts.push(`max:${query.maxPrice.toString()}`);
-  if (query.inStock !== undefined) parts.push(`stock:${query.inStock}`);
-  if (query.specs && Object.keys(query.specs).length > 0) {
-    const sortedSpecs = Object.keys(query.specs)
-      .sort()
-      .map((k) => `${k}=${[...query.specs![k]].sort().join('|')}`)
-      .join('&');
-    parts.push(`specs:${sortedSpecs}`);
-  }
-  parts.push(`p:${query.page}:l:${query.limit}:s:${query.sort}`);
-  return parts.join(':');
+  return JSON.stringify({ version:2,category:query.category??null,search:query.search??null,
+    brand:query.brand?[...new Set(query.brand)].sort():null,segment:query.segment?[...new Set(query.segment)].sort():null,
+    minPrice:query.minPrice?.toString()??null,maxPrice:query.maxPrice?.toString()??null,inStock:query.inStock??null,
+    specs:query.specs?Object.fromEntries(Object.keys(query.specs).sort().map(key=>[key,[...new Set(query.specs![key])].sort()])):null,
+    page:query.page,limit:query.limit,sort:query.sort });
 }
 
 /**
@@ -259,6 +254,7 @@ export function mapToCatalogItemDto(rawProduct: Record<string, unknown>): Catalo
     categoryRef?: { id: string; name: string; slug: string; kind: ProductKind } | null;
     variants?: Array<{ price: bigint | number; stock?: number; isActive?: boolean }>;
     reviews?: Array<{ rating: number }>;
+    reviewSummary?: { count: number; average: number | null };
   };
 
   const pricing = resolveProductPricing({
@@ -268,11 +264,10 @@ export function mapToCatalogItemDto(rawProduct: Record<string, unknown>): Catalo
     variants: p.variants,
   });
 
-  const ratingCount = p.reviews ? p.reviews.length : 0;
-  const avgRating =
-    ratingCount > 0 && p.reviews
-      ? Number((p.reviews.reduce((acc, r) => acc + r.rating, 0) / ratingCount).toFixed(1))
-      : undefined;
+  const ratingCount = p.reviewSummary?.count ?? (p.reviews ? p.reviews.length : 0);
+  const avgRating = p.reviewSummary
+    ? (p.reviewSummary.average === null ? undefined : Number(p.reviewSummary.average.toFixed(1)))
+    : ratingCount > 0 && p.reviews ? Number((p.reviews.reduce((acc,r) => acc + r.rating,0) / ratingCount).toFixed(1)) : undefined;
 
   return {
     id: p.id,
@@ -316,14 +311,8 @@ export async function queryCatalog(
 ): Promise<PaginatedCatalogResponse<CatalogItemDto>> {
   const query = normalizeCatalogQuery(rawQuery);
 
-  // Check Redis Cache if default prisma db is used
-  const cacheKey = !db ? buildCatalogQueryCacheKey(query) : null;
-  if (cacheKey) {
-    const cached = await redis.get<PaginatedCatalogResponse<CatalogItemDto>>(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
+  const cache = !db ? await readVersionedCache<PaginatedCatalogResponse<CatalogItemDto>>('catalog',buildCatalogQueryCacheKey(query)) : null;
+  if (cache?.value) return cache.value;
 
   // If a mock DB client is passed (e.g. in unit tests)
   if (db) {
@@ -339,168 +328,9 @@ export async function queryCatalog(
     };
   }
 
-  // Construct Prisma WHERE clause with allowlisted JSON filtering
-  const where: Record<string, unknown> = {
-    isActive: true,
-  };
-
-  if (query.category) {
-    where.OR = [
-      { category: query.category },
-      { categoryRef: { slug: query.category } },
-      { categoryId: query.category },
-    ];
-  }
-
-  if (query.brand && query.brand.length > 0) {
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : []),
-      {
-        OR: [
-          { brandId: { in: query.brand } },
-          { brand: { slug: { in: query.brand } } },
-        ],
-      },
-    ];
-  }
-
-  if (query.segment && query.segment.length > 0) {
-    where.segment = { in: query.segment };
-  }
-
-  if (query.search) {
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : []),
-      {
-        OR: [
-          { name: { contains: query.search, mode: 'insensitive' } },
-          { description: { contains: query.search, mode: 'insensitive' } },
-        ],
-      },
-    ];
-  }
-
-  if (query.inStock) {
-    where.stock = { gt: 0 };
-  }
-
-  // Min / Max price boundary filter
-  if (query.minPrice !== undefined || query.maxPrice !== undefined) {
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : []),
-      {
-        OR: [
-          {
-            inventoryMode: 'BASE',
-            ...(query.minPrice !== undefined ? { price: { gte: query.minPrice } } : {}),
-            ...(query.maxPrice !== undefined ? { price: { lte: query.maxPrice } } : {}),
-          },
-          {
-            inventoryMode: 'VARIANT',
-            variants: {
-              some: {
-                isActive: true,
-                ...(query.minPrice !== undefined ? { price: { gte: query.minPrice } } : {}),
-                ...(query.maxPrice !== undefined ? { price: { lte: query.maxPrice } } : {}),
-              },
-            },
-          },
-        ],
-      },
-    ];
-  }
-
-  // Allowlisted JSONB specs filter
-  if (query.specs && Object.keys(query.specs).length > 0) {
-    const specConditions = Object.entries(query.specs).map(([code, values]) => {
-      const orClauses = values.flatMap((val) => [
-        {
-          specs: {
-            path: ['attributes', code, 'value'],
-            equals: val,
-          },
-        },
-        ...(!isNaN(Number(val))
-          ? [
-              {
-                specs: {
-                  path: ['attributes', code, 'value'],
-                  equals: Number(val),
-                },
-              },
-            ]
-          : []),
-      ]);
-
-      return {
-        AND: [
-          {
-            specs: {
-              path: ['attributes', code, 'state'],
-              equals: 'KNOWN',
-            },
-          },
-          { OR: orClauses },
-        ],
-      };
-    });
-
-    where.AND = [
-      ...(Array.isArray(where.AND) ? where.AND : []),
-      ...specConditions,
-    ];
-  }
-
-  // Sorting
-  const orderBy: Record<string, 'asc' | 'desc'> =
-    query.sort === 'price-asc'
-      ? { price: 'asc' }
-      : query.sort === 'price-desc'
-        ? { price: 'desc' }
-        : { createdAt: 'desc' };
-
-  const [rawProducts, total] = await Promise.all([
-    prisma.product.findMany({
-      where,
-      include: {
-        brand: {
-          select: { id: true, name: true, slug: true },
-        },
-        categoryRef: {
-          select: { id: true, name: true, slug: true, kind: true },
-        },
-        variants: {
-          where: { isActive: true },
-          select: { id: true, price: true, stock: true, isActive: true },
-        },
-        reviews: {
-          where: { isApproved: true },
-          select: { rating: true },
-        },
-      },
-      orderBy,
-      skip: (query.page - 1) * query.limit,
-      take: query.limit,
-    }),
-    prisma.product.count({ where }),
-  ]);
-
-  let items = rawProducts.map((p) => mapToCatalogItemDto(p as unknown as Record<string, unknown>));
-
-  // If sorting by price, refine order by effective display price
-  if (query.sort === 'price-asc') {
-    items = items.sort((a, b) => {
-      const pa = BigInt(a.effectivePrice);
-      const pb = BigInt(b.effectivePrice);
-      return pa < pb ? -1 : pa > pb ? 1 : 0;
-    });
-  } else if (query.sort === 'price-desc') {
-    items = items.sort((a, b) => {
-      const pa = BigInt(a.effectivePrice);
-      const pb = BigInt(b.effectivePrice);
-      return pa > pb ? -1 : pa < pb ? 1 : 0;
-    });
-  }
+  return fillCacheOnce(cache!,async () => {
+  const {products,total} = await queryCatalogSqlPage(prisma,query);
+  const items = products.map(product=>mapToCatalogItemDto(product));
 
   const totalPages = Math.ceil(total / query.limit) || 1;
   const response: PaginatedCatalogResponse<CatalogItemDto> = {
@@ -511,9 +341,8 @@ export async function queryCatalog(
     totalPages,
   };
 
-  if (cacheKey) {
-    await redis.set(cacheKey, response, { ex: 120 });
-  }
+  if (cache) await writeVersionedCache(cache,response,120);
 
   return response;
+  });
 }

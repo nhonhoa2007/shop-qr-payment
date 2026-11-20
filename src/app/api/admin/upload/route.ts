@@ -88,6 +88,9 @@ export async function POST(req: Request) {
 
     // 5. Check Cloudinary Configuration (Fallback 1)
     const cloudinaryConfig = getCloudinaryConfig();
+    if (!cloudinaryConfig && process.env.NODE_ENV === 'production') {
+      return NextResponse.json({ error: 'Thiếu cấu hình Cloudinary cho môi trường production' }, { status: 503 });
+    }
 
     if (cloudinaryConfig) {
       // Cloudinary upload mode

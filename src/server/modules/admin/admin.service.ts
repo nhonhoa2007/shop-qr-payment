@@ -1,8 +1,10 @@
+import { fillCacheOnce } from '@server/infrastructure/cache-fill';
+import { getRevenueBuckets, getCustomerBuckets } from './analytics-buckets.service';
 import { prisma } from '@server/database/prisma';
 import { Role } from '@prisma/client';
 import { updateUserRbac } from './admin-rbac.service.ts';
-import { toAdminOrderListItem } from './admin-order-list';
-import { getCachedAnalytics, setCachedAnalytics } from '@server/infrastructure/redis';
+import { getAdminOrderPage } from './order-pagination.service';
+import { readVersionedCache,writeVersionedCache } from '@server/infrastructure/versioned-cache';
 import { bigIntJsonReplacer } from '@server/modules/money/money-serialization';
 import {
   type AdminAnalyticsResponse,
@@ -122,32 +124,7 @@ export class AdminService {
   }
 
   static async getAdminOrders() {
-    const orders = await prisma.order.findMany({
-      select: {
-        id: true,
-        orderCode: true,
-        customerName: true,
-        customerPhone: true,
-        customerEmail: true,
-        customerAddress: true,
-        totalAmount: true,
-        status: true,
-        paymentStatus: true,
-        note: true,
-        createdAt: true,
-        items: {
-          select: {
-            id: true,
-            quantity: true,
-            price: true,
-            product: { select: { name: true, image: true } },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    return orders.map(toAdminOrderListItem);
+    return (await getAdminOrderPage()).orders;
   }
 
   static async getAdminProducts() {
@@ -274,13 +251,12 @@ export class AdminService {
     return JSON.parse(JSON.stringify(mapped, bigIntJsonReplacer));
   }
 
-  static async getAdminAnalytics(range: AnalyticsRange = '7days'): Promise<AdminAnalyticsResponse> {
+  static async getAdminAnalytics(range: AnalyticsRange = '7days', options: {fresh?: boolean} = {}): Promise<AdminAnalyticsResponse> {
     // 0. Kiểm tra Redis Cache để giảm tải 20+ query đồng thời vào Database
-    const cachedData = await getCachedAnalytics<AdminAnalyticsResponse>(range);
-    if (cachedData) {
-      return cachedData;
-    }
+    const cache = options.fresh ? null : await readVersionedCache<AdminAnalyticsResponse>('analytics',range);
+    if (cache?.value) return cache.value;
 
+    const load = async () => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
     const startOfYesterday = new Date(startOfToday);
@@ -292,6 +268,8 @@ export class AdminService {
 
     const trendStartDate = range === 'today' ? startOfToday : range === 'month' ? thirtyDaysAgo : sevenDaysAgo;
     const previousTrendStartDate = getPreviousRevenueStart(trendStartDate, range);
+    const trendEndDate = new Date(startOfToday); trendEndDate.setDate(trendEndDate.getDate()+1);
+    const customerEndDate = new Date(now.getFullYear(),now.getMonth()+1,1);
     // Đầu tháng cách đây 11 tháng (để trend khách hàng mới đủ 12 bucket tháng)
     const twelveMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 11, 1, 0, 0, 0, 0);
 
@@ -396,23 +374,14 @@ export class AdminService {
       prisma.order.findMany({
         where: { paymentStatus: 'PAID' },
         select: {
-          bankTransfers: { select: { bankName: true }, take: 1 },
+          bankTransfers: { select: { bankName: true }, orderBy: [{createdAt:'asc'},{id:'asc'}], take: 1 },
           shipment: { select: { codAmount: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 500,
       }),
-      // 18. Paid orders for revenue trend in range
-      prisma.order.findMany({
-        where: {
-          paymentStatus: 'PAID',
-          createdAt: { gte: previousTrendStartDate },
-        },
-        select: {
-          totalAmount: true,
-          createdAt: true,
-        },
-      }),
+      // Aggregate in PostgreSQL: return at most 60 day/hour buckets, not every paid order.
+      getRevenueBuckets(prisma,previousTrendStartDate,trendEndDate,range === 'today'),
       // 19. Top selling products
       prisma.orderItem.groupBy({
         by: ['productId'],
@@ -443,11 +412,7 @@ export class AdminService {
           },
         },
       }),
-      // 21. Customers registered trong 12 tháng gần nhất (cho trend khách hàng mới)
-      prisma.user.findMany({
-        where: { role: 'CUSTOMER', createdAt: { gte: twelveMonthsAgo } },
-        select: { createdAt: true },
-      }),
+      getCustomerBuckets(prisma,twelveMonthsAgo,customerEndDate),
     ]);
 
     const totalRevenue = Number(paidOrdersAgg._sum.totalAmount || 0n);
@@ -456,8 +421,9 @@ export class AdminService {
     const yesterdayRevenue = Number(yesterdayPaidAgg._sum.totalAmount || 0n);
     const todayRevenueGrowth = calculateRevenueGrowth(todayRevenue, yesterdayRevenue);
 
-    const matchedTransactions = totalTransactions - unmatchedTransactionsCount;
-    const qrMatchRate = calculateQrMatchRate(matchedTransactions, totalTransactions);
+    const matchedTransactions = totalTransactions;
+    const allTransactions = totalTransactions + unmatchedTransactionsCount;
+    const qrMatchRate = calculateQrMatchRate(matchedTransactions, allTransactions);
 
     const ordersByStatus: Record<string, number> = {
       PENDING: 0,
@@ -539,7 +505,7 @@ export class AdminService {
         activeShipmentsCount,
         deliveredShipmentsCount,
         totalShipmentsCount,
-        totalTransactions,
+        totalTransactions: allTransactions,
         matchedTransactionsCount: matchedTransactions,
         totalPaidOrders,
         periodRevenue,
@@ -557,9 +523,11 @@ export class AdminService {
     };
 
     // Cache kết quả vào Redis trong 60 giây để tối ưu lượt tải trang kế tiếp
-    await setCachedAnalytics(range, analyticsResponse, 60);
+    if (cache) await writeVersionedCache(cache,analyticsResponse,60);
 
     return analyticsResponse;
+    };
+    return cache ? fillCacheOnce(cache,load) : load();
   }
 }
 

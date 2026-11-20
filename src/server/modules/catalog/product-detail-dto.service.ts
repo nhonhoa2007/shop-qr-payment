@@ -1,5 +1,6 @@
+import {createHash}from'node:crypto';
 import { prisma } from '@server/database/prisma.ts';
-import { redis } from '@server/infrastructure/redis.ts';
+import {readVersionedCache,writeVersionedCache,captureCacheVersion} from '@server/infrastructure/versioned-cache';
 import { serializeMoneyVnd } from '@shared/utils/money.ts';
 import { formatVND } from '@shared/utils/index.ts';
 import { resolveProductPricing } from './catalog-query.service.ts';
@@ -380,6 +381,7 @@ export async function getProductDetailDto(
   db = prisma
 ): Promise<ProductDetailDto | null> {
   try {
+    const generation=await captureCacheVersion('catalog');
     const raw = await db.product.findUnique({
       where: { id },
       include: {
@@ -449,13 +451,11 @@ export async function getProductDetailDto(
     const cacheKey = buildProductDetailCacheKey(raw.id, {
       catalogVersion: raw.catalogVersion,
       categorySchemaVersion: raw.categoryRef?.specSchemaVersion,
-      sourceRevision: productSources[0]?.version || 'v1',
+      sourceRevision: createHash('sha256').update(JSON.stringify(productSources.map(source=>({id:source.id,version:source.version,checksum:source.checksum,license:source.licenseDecision})).sort((a,b)=>a.id.localeCompare(b.id)))).digest('hex'),
     });
 
-    const cached = await redis.get<ProductDetailDto>(cacheKey);
-    if (cached) {
-      return cached;
-    }
+    const ticket=await readVersionedCache<ProductDetailDto>('catalog',`detail-dto:${cacheKey}`);
+    if(ticket.version===generation&&ticket.value)return ticket.value;
 
     const dto = mapToProductDetailDto(
       { ...raw, dataSources: productSources } as unknown as Record<string, unknown>,
@@ -464,7 +464,7 @@ export async function getProductDetailDto(
       }
     );
 
-    await redis.set(cacheKey, dto, { ex: 120 });
+    await writeVersionedCache({...ticket,version:generation},dto,120);
     return dto;
   } catch (error) {
     console.error('getProductDetailDto error:', error);

@@ -28,7 +28,9 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   compress: true,
   compiler: {
-    removeConsole: process.env.NODE_ENV === "production",
+    removeConsole: process.env.NODE_ENV === "production"
+      ? { exclude: ["info", "warn", "error"] }
+      : false,
   },
   allowedDevOrigins: ['192.168.1.12'],
   images: {

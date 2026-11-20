@@ -1,3 +1,6 @@
+import {evidenceSnapshotCurrent} from './cache-freshness.service';
+import {readVersionedCache,writeVersionedCache} from '@server/infrastructure/versioned-cache';
+import { queryHomeCatalog } from './home-catalog-query.service';
 import { cache } from 'react';
 import { prisma } from '@server/database/prisma';
 import { redis } from '@server/infrastructure/redis';
@@ -12,9 +15,10 @@ import {
   getProductDetailDto,
   mapToProductDetailDto,
   buildProductComparisonMatrix,
-  buildProductDetailCacheKey,
 } from './product-detail-dto.service.ts';
 import type { CategorySpecSchema } from '@shared/types/catalog.ts';
+
+export {buildProductDetailCacheKey} from './product-detail-dto.service';
 
 export type CatalogSort = 'newest' | 'price-asc' | 'price-desc';
 
@@ -25,7 +29,6 @@ export {
   getProductDetailDto,
   mapToProductDetailDto,
   buildProductComparisonMatrix,
-  buildProductDetailCacheKey,
 };
 
 export class CatalogService {
@@ -76,6 +79,7 @@ export class CatalogService {
     };
 
     try {
+      if (typeof db.$queryRaw === 'function') return await queryHomeCatalog(db,params);
       // 1. Tối ưu hóa Categories bằng Redis Cache (TTL 10 phút)
       let allCategories: string[] | null = await redis.get<string[]>('cache:categories');
       if (!allCategories || !Array.isArray(allCategories)) {
@@ -190,10 +194,12 @@ export class CatalogService {
    */
   static getProductDetail = cache(async (id: string): Promise<Product | null> => {
     try {
-      const fallbackCacheKey = `cache:product:${id}`;
-      const cachedFallback = await redis.get<Product>(fallbackCacheKey);
+      const ticket=await readVersionedCache<Product>('catalog',`product-projection:${id}`);
+      const cachedFallback=ticket.value;
       if (cachedFallback) {
-        return cachedFallback;
+        const current=await prisma.product.findUnique({where:{id},select:{isActive:true,catalogVersion:true}});
+        if(!current||!current.isActive)return null;
+        if(current.catalogVersion===cachedFallback.catalogVersion&&await evidenceSnapshotCurrent(cachedFallback.sources??[]))return cachedFallback;
       }
 
       const [product, activeSources] = await Promise.all([
@@ -263,17 +269,6 @@ export class CatalogService {
           checksum: s.checksum || undefined,
         }));
 
-      const cacheKey = buildProductDetailCacheKey(product.id, {
-        catalogVersion: product.catalogVersion,
-        categorySchemaVersion: product.categoryRef?.specSchemaVersion,
-        sourceRevision: productSources[0]?.version || 'v1',
-      });
-
-      const cachedRevision = await redis.get<Product>(cacheKey);
-      if (cachedRevision) {
-        return cachedRevision;
-      }
-
       const detailDto = mapToProductDetailDto(
         { ...product, dataSources: productSources } as unknown as Record<string, unknown>,
         {
@@ -283,6 +278,7 @@ export class CatalogService {
 
       const result: Product = {
         id: product.id,
+        catalogVersion:product.catalogVersion,
         name: product.name,
         description: product.description,
         price: detailDto.price.amount,
@@ -321,8 +317,7 @@ export class CatalogService {
         })),
       };
 
-      await redis.set(cacheKey, result, { ex: 120 });
-      await redis.set(fallbackCacheKey, result, { ex: 120 });
+      await writeVersionedCache(ticket,result,120);
       return result;
     } catch (error) {
       if (process.env.NODE_ENV === 'development') {

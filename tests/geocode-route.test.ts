@@ -25,6 +25,8 @@ test('GPS lookup failure never substitutes an unrelated IP location', async () =
       body: JSON.stringify({ latitude: 21.0366, longitude: 105.7825 }),
     }));
     const result = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(result.success, false);
     assert.equal(result.method, 'GPS');
     assert.equal(result.data.matchLevel, 'NONE');
     assert.equal(result.data.provinceId, null);

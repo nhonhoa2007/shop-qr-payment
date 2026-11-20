@@ -1,12 +1,11 @@
+import {readVersionedCache,writeVersionedCache} from '@server/infrastructure/versioned-cache';
+import { requireActiveOperatorPermission } from '@server/modules/admin/active-operator.guard';
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import type { ProductKind, ProductSegment } from '@prisma/client';
 import { prisma } from '@server/database/prisma';
 import { authOptions } from '@server/modules/auth/auth-options';
 import {
-  buildProductCacheKey,
-  getCachedProductList,
-  setCachedProductList,
   invalidateProductCache,
 } from '@server/infrastructure/redis';
 import {
@@ -57,10 +56,11 @@ export async function GET(req: Request) {
     const category = searchParams.get('category');
     const search = searchParams.get('search');
     const all = searchParams.get('all') === 'true';
-    // Phân trang + sắp xếp (mặc định: trang 1, không giới hạn — giữ tương thích ngược)
-    const page = Math.max(normalizeNonNegativeInt(searchParams.get('page')) ?? 1, 1);
+    if(all){const guard=await requireActiveOperatorPermission('products');if(!guard.authorized)return guard.response;}
+    // Public reads are bounded; operators explicitly opt into the legacy all view.
+    const page = Math.min(1_000_000,Math.max(normalizeNonNegativeInt(searchParams.get('page')) ?? 1,1));
     const rawLimit = normalizeNonNegativeInt(searchParams.get('limit'));
-    const limit = rawLimit === null ? null : Math.min(rawLimit, 48);
+    const limit = rawLimit === null ? (all ? null : 48) : Math.max(1,Math.min(rawLimit,48));
     const sortParam = searchParams.get('sort');
     const sort =
       sortParam === 'price-asc' || sortParam === 'price-desc' ? sortParam : 'newest';
@@ -77,7 +77,7 @@ export async function GET(req: Request) {
         },
       });
 
-      if (!product) {
+      if (!product || (!all && !product.isActive)) {
         return NextResponse.json({ error: 'Không tìm thấy sản phẩm' }, { status: 404 });
       }
 
@@ -85,14 +85,9 @@ export async function GET(req: Request) {
     }
 
     // Query Cache: Chỉ cache danh mục sản phẩm công khai cho khách mua
-    const cacheKey = !all
-      ? buildProductCacheKey(category, search, { page, limit: limit ?? 0, sort })
-      : null;
-    if (cacheKey) {
-      const cached = await getCachedProductList(cacheKey);
-      if (cached) {
-        return NextResponse.json({ products: cached }, { headers: { 'X-Cache': 'HIT' } });
-      }
+    const cacheTicket=!all?await readVersionedCache<unknown[]>('catalog',JSON.stringify({endpoint:'products',category,search,page,limit,sort})):null;
+    if(cacheTicket?.value){const cached=cacheTicket.value;
+      return NextResponse.json({products:cached,page,limit,nextPage:limit&&cached.length===limit?page+1:null},{headers:{'X-Cache':'HIT'}});
     }
 
     const orderBy: Record<string, 'asc' | 'desc'> =
@@ -124,11 +119,9 @@ export async function GET(req: Request) {
     });
 
     const serializedProducts = products.map(serializeProductDto);
-    if (cacheKey) {
-      await setCachedProductList(cacheKey, serializedProducts, 60);
-    }
+    if(cacheTicket)await writeVersionedCache(cacheTicket,serializedProducts,60);
 
-    return NextResponse.json({ products: serializedProducts }, { headers: { 'X-Cache': 'MISS' } });
+    return NextResponse.json({ products: serializedProducts,page,limit,nextPage:limit&&serializedProducts.length===limit?page+1:null }, { headers: { 'X-Cache': 'MISS' } });
   } catch (error) {
     console.error('Get products error:', error);
     return NextResponse.json({ error: 'Lỗi hệ thống' }, { status: 500 });

@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { formatVND, formatDateTime, getStatusLabel, getStatusColor } from '@shared/utils';
 import { toast } from 'sonner';
 import Link from 'next/link';
@@ -46,12 +47,27 @@ export interface AdminOrder {
   }[];
 }
 
-export function AdminOrdersView({ initialOrders, initialQuery = '', initialStatus = 'ALL' }: { initialOrders: AdminOrder[]; initialQuery?: string; initialStatus?: string }) {
+export function AdminOrdersView({ initialOrders, initialQuery = '', initialStatus = 'ALL', initialPayment = 'ALL', nextCursor = null, hasCursor = false }: { initialOrders: AdminOrder[]; initialQuery?: string; initialStatus?: string; initialPayment?: string; nextCursor?: string | null; hasCursor?: boolean }) {
+  const router = useRouter();
   const [orders, setOrders] = useState<AdminOrder[]>(initialOrders);
   const [filterStatus, setFilterStatus] = useState<string>(initialStatus);
-  const [filterPayment, setFilterPayment] = useState<string>('ALL');
+  const [filterPayment, setFilterPayment] = useState<string>(initialPayment);
   const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+
+  function pageUrl(cursor?: string | null) {
+    const params = new URLSearchParams({ q:searchQuery,status:filterStatus,payment:filterPayment });
+    if (cursor) params.set('cursor',cursor);
+    return `/admin/orders?${params}`;
+  }
+  useEffect(() => {
+    if (searchQuery === initialQuery && filterStatus === initialStatus && filterPayment === initialPayment) return;
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ q:searchQuery,status:filterStatus,payment:filterPayment });
+      router.replace(`/admin/orders?${params}`);
+    },300);
+    return () => clearTimeout(timer);
+  },[searchQuery,filterStatus,filterPayment,initialQuery,initialStatus,initialPayment,router]);
 
   const handleUpdate = async (orderId: string, payload: { status: string }) => {
     setUpdatingId(orderId);
@@ -105,6 +121,12 @@ export function AdminOrdersView({ initialOrders, initialQuery = '', initialStatu
         </div>
       </div>
 
+      <div className="mb-4 flex items-center justify-between text-sm text-slate-500">
+        <span>{orders.length} đơn hàng trên trang này</span><div className="flex gap-3">
+          {hasCursor && <Link href={pageUrl()} className="text-blue-700">Về đầu</Link>}
+          {nextCursor && <Link href={pageUrl(nextCursor)} className="text-blue-700">Trang tiếp →</Link>}
+        </div>
+      </div>
       {/* Orders List */}
       <div className="space-y-4">
         {filteredOrders.length === 0 ? (

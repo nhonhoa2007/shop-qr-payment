@@ -1,3 +1,4 @@
+import { operationalMetrics } from '@server/infrastructure/operational-metrics';
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
@@ -183,6 +184,7 @@ export async function handleSePayWebhook(
       })
     : null;
   const receivedAt = parseTransactionDate(payload.transactionDate);
+  if (receivedAt) operationalMetrics.record('webhook', 'sepay-ingestion-lag', Math.max(0, deps.now().getTime() - receivedAt.getTime()));
   const reviewReason = reviewReasonFor(payload, code, request, receivedAt, order);
   const bankTransId = `sepay:${payload.id}`;
   const fingerprint = crypto.createHash('sha256').update(bankTransId).digest('hex');

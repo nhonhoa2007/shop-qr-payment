@@ -2,7 +2,7 @@ import type { AuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { prisma } from '@server/database/prisma';
 import { authorizeCredentialsLogin } from '@server/modules/admin/admin-rbac.service';
-import { getStaffPermissions } from '@server/modules/admin/permission.service';
+import { refreshSessionIdentity } from './session-identity.service';
 import type { StaffPermission } from '@shared/constants/permissions';
 
 const createCredentialsProvider =
@@ -36,12 +36,8 @@ export const authOptions: AuthOptions = {
         token.role = user.role;
         token.isBlocked = user.isBlocked;
       }
-      if (token.role === 'STAFF' && token.id) {
-        token.permissions = await getStaffPermissions(token.id as string);
-      } else {
-        token.permissions = [];
-      }
-      return token;
+      return refreshSessionIdentity(token,id=>prisma.user.findUnique({where:{id},
+        select:{role:true,isBlocked:true,staffPermissions:{select:{permission:true}}}}));
     },
     async session({ session, token }) {
       if (session.user) {

@@ -1,3 +1,4 @@
+import { quotaUnavailableResponse } from '@server/infrastructure/rate-limit-response';
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@server/modules/auth/auth-options';
@@ -41,6 +42,8 @@ export async function HandleCreateWalletTopup(req: Request) {
       60_000
     );
     if (!rateLimit.allowed) {
+      const unavailable = quotaUnavailableResponse(rateLimit);
+      if (unavailable) return unavailable;
       return NextResponse.json(
         { error: 'Bạn đang thao tác quá nhanh. Vui lòng thử lại sau 1 phút.' },
         { status: 429 }

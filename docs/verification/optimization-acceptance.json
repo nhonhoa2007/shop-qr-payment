@@ -1,0 +1,53 @@
+{
+  "generatedAt": "2026-11-20T11:55:46.410823+00:00",
+  "verifiedRef": "d197455718a2b12f73e3960e7892561ec3348b8a",
+  "synchronizedMaster": "4f69d2452b9d4cb1337913ef452a154b89544648",
+  "runtime": "Node.js v22.23.5",
+  "database": "PostgreSQL 18.6, disposable isolated loopback database",
+  "checks": {
+    "verify": "PASS",
+    "unit": {
+      "pass": 1211,
+      "fail": 0,
+      "skip": 0
+    },
+    "integration": {
+      "pass": 93,
+      "fail": 0,
+      "skip": 0
+    },
+    "lint": {
+      "errors": 0,
+      "warnings": 648,
+      "baselineWarnings": 648
+    },
+    "architecture": {
+      "pass": true,
+      "modules": 465,
+      "dependencies": 1427
+    },
+    "typescript": "PASS",
+    "productionBuild": "PASS",
+    "prismaValidate": "PASS",
+    "schemaRegistry": {
+      "models": 35,
+      "match": true
+    },
+    "productionHttpSsrSmoke": "PASS",
+    "redisCompatibleSmoke": "PASS",
+    "workerReportAndSigterm": "PASS",
+    "runtimeWithoutTestsDirectory": "PASS",
+    "composeValidation": "PASS",
+    "offlineAssistantCases": 100,
+    "offlineCommerceCases": 100
+  },
+  "rolloutGates": {
+    "ownerApproval": "PENDING",
+    "dockerImageBuild": "NEEDS_CI_NO_LOCAL_DAEMON",
+    "productionDeployment": "NOT_RUN",
+    "productionSloCalibration": "REQUIRES_REAL_TRAFFIC"
+  },
+  "review": "optimization-review.md",
+  "benchmark": "optimization-benchmark.json",
+  "load": "optimization-load.json"
+}

@@ -22,19 +22,26 @@ function createFakeDb(initialRows: Row[]) {
     notifications,
     adminAuditLog: {
       findMany: async (args: Record<string, unknown>) => {
-        const where = (args.where || {}) as {
-          action?: string;
-          OR?: Array<{ afterState?: { path?: string[]; equals?: string } }>;
-        };
-        const allowedStatuses = where.OR
-          ?.map((filter) => filter.afterState?.equals)
-          .filter((status): status is string => typeof status === 'string');
-        const candidates = rows.filter((row) => {
+        type Filter = { action?: string; AND?: Filter[]; OR?: Filter[];
+          afterState?: { path?: string[]; equals?: unknown; lte?: unknown } };
+        function matches(row: Row, where: Filter): boolean {
           if (where.action && row.action !== where.action) return false;
-          if (!allowedStatuses?.length) return true;
-          const status = (row.afterState as { status?: unknown } | null)?.status;
-          return allowedStatuses.includes(String(status));
-        });
+          if (where.AND && !where.AND.every((filter) => matches(row, filter))) return false;
+          if (where.OR && !where.OR.some((filter) => matches(row, filter))) return false;
+          if (where.afterState) {
+            const filter = where.afterState;
+            const value = filter.path?.reduce<unknown>((value, key) =>
+              value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined,
+              row.afterState);
+            if ('equals' in filter) {
+              const expected = typeof filter.equals === 'object' ? null : filter.equals;
+              if (value !== expected) return false;
+            }
+            if ('lte' in filter && (typeof value !== 'string' || value > String(filter.lte))) return false;
+          }
+          return true;
+        }
+        const candidates = rows.filter((row) => matches(row, (args.where || {}) as Filter));
         return candidates.slice(0, Number(args.take ?? candidates.length));
       },
       updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
@@ -281,4 +288,63 @@ describe('Telegram outbox worker', () => {
       )
     );
   });
+});
+
+
+it('does not let future retries consume the due-delivery batch', async () => {
+  const now = new Date('2026-11-20T00:00:00.000Z');
+  const future = createTelegramOutboxDocument({ eventType: 'ORDER_CREATED', payload: { text: 'future' } }, now);
+  future.status = 'RETRY';
+  future.nextAttemptAt = '2026-11-20T12:00:00.000Z';
+  const due = createTelegramOutboxDocument({ eventType: 'ORDER_CREATED', payload: { text: 'due' } }, now);
+  const db = createFakeDb([pendingRow({ id: 'future', afterState: future }), pendingRow({ id: 'due', afterState: due })]);
+  const delivered: string[] = [];
+  const result = await processTelegramOutbox({ db, now: () => now, batchSize: 1,
+    sender: async (payload) => { delivered.push(payload.text); return { ok: true }; },
+    pusher: { trigger: async () => undefined },
+  });
+  assert.equal(result.sent, 1);
+  assert.deepEqual(delivered, ['due']);
+});
+
+it('does not send a notification after its delivery window has expired', async () => {
+  const db = createFakeDb([pendingRow()]);
+  let calls = 0;
+  const result = await processTelegramOutbox({ db, now: () => new Date('2026-10-21T00:00:00.000Z'),
+    sender: async () => { calls++; return { ok: true }; }, pusher: { trigger: async () => undefined },
+  });
+  assert.equal(result.failed, 1);
+  assert.equal(calls, 0);
+  assert.equal(db.notifications.length, 2);
+});
+
+it('persists a retry and continues other deliveries if the sender throws', async () => {
+  const db = createFakeDb([pendingRow({ id: 'first' }), pendingRow({ id: 'second' })]);
+  let calls = 0;
+  const result = await processTelegramOutbox({ db, now: () => new Date('2026-10-20T00:00:00.000Z'),
+    sender: async () => { if (++calls === 1) throw new Error('secret token'); return { ok: true }; },
+    pusher: { trigger: async () => undefined },
+  });
+  assert.equal(result.retried, 1);
+  assert.equal(result.sent, 1);
+  assert.ok(!JSON.stringify(db.rows[0].afterState).includes('secret token'));
+});
+
+it('recovers a failed delivery alert after the previous alert transaction failed', async () => {
+  const row = pendingRow();
+  const document = row.afterState as ReturnType<typeof createTelegramOutboxDocument>;
+  document.status = 'FAILED';
+  document.lastError = 'HTTP: delivery failed';
+  const db = createFakeDb([row]);
+  const options = { db, now: () => new Date('2026-10-20T00:00:00.000Z'),
+    sender: async () => { throw new Error('must not send'); }, pusher: { trigger: async () => undefined } };
+  await processTelegramOutbox(options);
+  await processTelegramOutbox(options);
+  assert.equal(db.notifications.length, 2);
+});
+
+it('quarantines an inconsistent PROCESSING document without a recoverable lease',async()=>{
+  const row=pendingRow();(row.afterState as {status:string}).status='PROCESSING';const db=createFakeDb([row]);let sent=false;
+  const result=await processTelegramOutbox({db,now:()=>new Date('2026-10-20T00:00:00.000Z'),sender:async()=>{sent=true;return {ok:true};},pusher:{trigger:async()=>undefined}});
+  assert.equal(result.failed,1);assert.equal(sent,false);assert.equal((db.rows[0].afterState as {status:string}).status,'FAILED');
 });

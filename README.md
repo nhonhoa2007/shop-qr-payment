@@ -13,10 +13,10 @@
 
 ## Bắt đầu chạy
 
-Yêu cầu Node.js `>=20.9.0` và PostgreSQL. Lệnh cài đặt dùng `npm` và `package-lock.json` của repository.
+Yêu cầu Node.js `22` trở lên và PostgreSQL. Lệnh cài đặt dùng `npm` và `package-lock.json` của repository.
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
 ```
 
@@ -53,3 +53,21 @@ npm run dev
 - [Biến môi trường mẫu](.env.example)
 
 Tài liệu luồng mô tả hành vi trong mã nguồn. Nó không chứng minh secret, database hay dịch vụ bên ngoài đã được cấu hình trong môi trường triển khai.
+
+
+## Dữ liệu và vận hành tối ưu
+
+Schema có **35 Prisma models** (34 model nền tảng M7 và `PaymentRequest`), giới
+hạn cứng 40 model. Mục tiêu bộ catalog mẫu trong thiết kế là **40–60** mẫu sản
+phẩm; dữ liệu demo vẫn là tổng hợp.
+
+- [Hướng dẫn tối ưu và triển khai worker](docs/architecture/OPTIMIZATION_IMPLEMENTATION.md)
+- [Checklist phạm vi và rollout](docs/architecture/OPTIMIZATION_CHECKLIST.md)
+- [Review tổng thể và kết quả kiểm tra](docs/verification/optimization-review.md)
+- `npm run worker:once` / `npm run worker:start`: xử lý job nền.
+- `npm run ops:check -- app` / `npm run ops:check -- worker`: kiểm tra cấu hình.
+- `npm run schema:budget -- --expected=35 --lock-registry`: kiểm tra schema.
+
+Các script đối soát read-only ở `scripts/reconcile-inventory.ts` và
+`scripts/reconcile-money.ts`; benchmark chỉ chấp nhận database local riêng có
+tiền tố `optimize_benchmark_` và cờ cho phép rõ ràng.

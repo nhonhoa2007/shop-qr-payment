@@ -44,7 +44,7 @@ Ranh giới được kiểm tra bằng `npm run arch:check`: `src/client` không
 - Tiền dùng `BigInt` ở database và serialize qua `MoneyVnd` khi trả API. Không chuyển tiền sang JavaScript `number` nếu có nguy cơ mất chính xác.
 - Giá, tồn kho, coupon, phí giao và compatibility phải được xác nhận phía server khi đặt đơn.
 - Kho dùng `InventoryMovement` làm ledger cùng projection tồn; nhập, giữ, giao, điều chỉnh và đổi trả cần đi qua service nghiệp vụ, không sửa trực tiếp số dư tùy tiện.
-- Đơn hết hạn nghiệp vụ sau 15 phút. `vercel.json` hiện quét hết hạn mỗi ngày lúc 00:00 UTC, chạy Telegram outbox mỗi phút; kiểm tra lười cũng tồn tại trong luồng đọc đơn. Đừng mô tả lịch quét là mỗi 15 phút.
+- Đơn có hạn thanh toán 15 phút và grace 5 phút trước khi cron hủy. Profile `vercel.json` quét expiry/Telegram mỗi phút, report queue mỗi 5 phút; profile external scheduler và worker độc lập nằm trong `deploy/`. Kiểm tra hosting plan và cấu hình thật trước rollout; xem `docs/architecture/OPTIMIZATION_IMPLEMENTATION.md`.
 - Thanh toán hiện tại dùng PaymentRequest và webhook SePay (`/api/webhooks/sepay`). Casso (`/api/webhooks/payment`) là đường tương thích cũ. Ledger ngân hàng hiện dùng `BankTransfer`, không dùng model `Transaction` đã retired.
 - Wallet, payment, fulfillment và hậu mãi có idempotency/state checks; duy trì transaction và CAS hiện có khi thay đổi luồng.
 - NextAuth Credentials dùng JWT. Password/OTP hash bằng Argon2id. STAFF cần permission module; ADMIN có quyền operator đầy đủ và các route nhạy cảm có thể yêu cầu ADMIN riêng.

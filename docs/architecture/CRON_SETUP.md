@@ -1,57 +1,97 @@
-# Cron và tác vụ nền
+# Cấu hình scheduler và worker
 
-Tài liệu đối chiếu `vercel.json` và các route cron trong repository ngày 20/11/2026. Lịch trong file là cấu hình được commit, không xác nhận job đã được bật trên một môi trường triển khai cụ thể.
+Chi tiết: [OPTIMIZATION_IMPLEMENTATION.md](OPTIMIZATION_IMPLEMENTATION.md).
 
-## Lịch hiện có
+## Endpoint
 
-| Endpoint | Lịch trong `vercel.json` | Múi giờ | Tác dụng |
-| --- | --- | --- | --- |
-| `/api/cron/expire-orders` | `0 0 * * *` | UTC | Hết hạn đơn chưa thanh toán và giải phóng tài nguyên |
-| `/api/cron/process-telegram-outbox` | `* * * * *` | UTC | Gửi/retry các thông báo Telegram đang chờ |
-| `/api/cron/purge-conversations` | Chưa khai báo | — | Có endpoint dọn hội thoại hết hạn; hiện không có lịch tự gọi trong `vercel.json` |
+- `/api/cron/expire-orders`: hết hạn đơn và payment requests.
+- `/api/cron/process-telegram-outbox`: gửi/retry Telegram.
+- `/api/cron/process-background-jobs`: xử lý job báo cáo.
+- `/api/cron/background-job-status`: status chỉ đọc, GET.
 
-Cron hết hạn chạy lúc 00:00 UTC (07:00 giờ Việt Nam) mỗi ngày. Hạn thanh toán của đơn là 15 phút (`ORDER_EXPIRATION_MINUTES`), nhưng lịch quét không chạy theo chu kỳ 15 phút. Luồng đọc danh sách đơn cũng gọi kiểm tra hết hạn lười; vì vậy cron hằng ngày không tương đương với việc mọi đơn sẽ được xử lý chính xác tại phút thứ 15.
+Các endpoint xử lý hỗ trợ GET/POST. Gửi `Authorization: Bearer <CRON_SECRET>`;
+thiếu/sai secret bị từ chối trước khi truy cập DB. Header được ưu tiên để secret
+không nằm trong URL hoặc access log.
 
-## Xác thực
+## Chọn lịch chính
 
-Thiết lập `CRON_SECRET` trong môi trường triển khai và gửi qua header:
+1. **Worker độc lập:** `npm run worker:start`, nghỉ mặc định 60 giây giữa các vòng.
+   Cấu hình `BACKGROUND_WORKER_INTERVAL_MS`, `DATABASE_URL`, Redis và Telegram.
+2. **Vercel cron:** `vercel.json` lên lịch expiry/Telegram mỗi phút, reports mỗi
+   5 phút. Xác nhận gói triển khai hỗ trợ; tài liệu Vercel hiện giới hạn Hobby
+   mỗi ngày, Pro/Enterprise theo phút.
+   [Nguồn Vercel](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
+3. **Scheduler ngoài:** dùng profile `deploy/vercel-external-scheduler.json` thay
+   cho `vercel.json`. Workflow **Expire Orders and Background Jobs** gọi cả ba processor mỗi
+   5 phút, cần repository secrets `APP_URL` và `CRON_SECRET`. Có workflow_dispatch
+   để chạy thủ công; GitHub schedule có thể trễ.
 
-```http
-Authorization: Bearer <CRON_SECRET>
+## Workflow GitHub Actions
+
+File `.github/workflows/expire-orders-cron.yml` chạy theo lịch `*/5 * * * *`
+(UTC) hoặc khi chọn **Run workflow**. Workflow chỉ thực thi trên nhánh mặc định
+của repository, kể cả khi chạy thủ công. Chọn đúng nhánh mặc định trong giao diện
+Actions; các nhánh chưa được duyệt không gọi endpoint production qua workflow này.
+
+Thiết lập hai repository secret:
+
+- `APP_URL`: URL triển khai HTTPS, không kèm thông tin đăng nhập, query hoặc
+  fragment; ví dụ `https://shop.example`. Có thể chứa base path nếu ứng dụng dùng nó.
+- `CRON_SECRET`: cùng giá trị với secret của ứng dụng, gửi qua Bearer header.
+
+Workflow dùng Node.js 22 và `scripts/trigger-cron-job.mjs`, không cần cài dependency
+hoặc kết nối database từ runner. Mỗi processor có nhóm concurrency riêng,
+`cancel-in-progress: false`; báo cáo chạy lâu không chặn lịch hết hạn đơn.
+
+| Processor | Timeout mỗi request | Số lần thử tối đa | Timeout job CI |
+| --- | ---: | ---: | ---: |
+| `expire-orders` | 90 giây | 3 | 8 phút |
+| `process-telegram-outbox` | 90 giây | 3 | 8 phút |
+| `process-background-jobs` | 330 giây | 2 | 14 phút |
+
+Client chỉ retry lỗi kết nối/timeout, HTTP 408, 429 và 5xx; dùng backoff và
+`Retry-After` có giới hạn tối đa 30 giây. HTTP 401/403/404, redirect, phản hồi
+không phải JSON hoặc không đúng contract sẽ làm CI fail ngay. Client không tự
+theo redirect mang theo Bearer header.
+
+HTTP 2xx phải trả `success: true` và counter tương ứng (`expiredCount`, `sent`
+hoặc `completed`). Mỗi lượt thành công chỉ xử lý một batch theo giới hạn của
+server. `hasMore: true` và số job chuyển sang `FAILED` được đưa vào warning/summary,
+không tự gọi lại một lượt đã hoàn tất. Kiểm tra `/admin/operations` khi có cảnh báo.
+
+Step summary ghi trạng thái, số lần thử, mã HTTP và counter đã kiểm tra. Client
+không in URL, secret, response body hoặc nội dung exception từ provider.
+Chạy kiểm tra client local bằng:
+
+```sh
+node --experimental-strip-types --import ./tests/register-alias.mjs --test tests/cron-trigger.test.ts tests/scheduler-contract.test.ts
 ```
 
-`expire-orders` và `process-telegram-outbox` dùng `verifyCronAuth`; helper này cũng chấp nhận query parameter `?secret=...` để tương thích. Endpoint purge hội thoại chỉ kiểm tra Bearer header. Dùng header để tránh đưa secret vào URL, lịch sử proxy hoặc access log.
+Các test dùng server loopback và secret giả. Không dùng secret production để
+chạy test. Sau khi merge và triển khai, kiểm tra một lượt **Run workflow** và
+step summary trên nhánh mặc định.
 
-## Kiểm tra thủ công
+Tham khảo: [GitHub workflow schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
+và [concurrency theo job](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 
-Chạy local sau khi đã cấu hình `.env` và ứng dụng:
+Lịch mỗi ngày không đáp ứng nhu cầu nhả tồn kho sau checkout. Chọn một trigger
+chính, theo dõi backlog và counter; CAS/lease vẫn bảo vệ khi trigger bị lặp.
+Vercel mô tả cron là best effort và không tự retry invocation lỗi; pending job
+được xử lý lại theo persisted state ở lần trigger tiếp theo.
+[Nguồn quản lý cron](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs).
 
-```bash
-curl -H "Authorization: Bearer $CRON_SECRET" \
-  http://localhost:3000/api/cron/expire-orders
+## Trước rollout
 
-curl -H "Authorization: Bearer $CRON_SECRET" \
-  http://localhost:3000/api/cron/process-telegram-outbox
-```
+- `npm run ops:check -- app` và `npm run ops:check -- worker`.
+- Cấu hình pool theo tổng số process và budget PostgreSQL.
+- Multi-instance cần Redis chung và `REQUIRE_DISTRIBUTED_REDIS=true`.
+- Kiểm tra `/admin/operations`, status auth, p95 bucket, pool wait và failed jobs.
+- Merge/deploy chỉ sau khi chủ dự án duyệt; worktree chưa tự thay đổi production.
 
-Endpoint hết hạn và outbox hỗ trợ GET/POST. Cron purge hội thoại chỉ hỗ trợ POST:
+Thời gian hủy đơn vẫn gồm expiresAt + grace 5 phút + scheduler/backlog delay.
+Các ngưỡng cảnh báo cần hiệu chỉnh từ dữ liệu thật.
 
-```bash
-curl -X POST -H "Authorization: Bearer $CRON_SECRET" \
-  http://localhost:3000/api/cron/purge-conversations
-```
-
-Các endpoint trả `401` nếu secret thiếu/sai. Kiểm tra response JSON và log runtime; phản hồi thành công cho biết số bản ghi xử lý, không chứng minh dịch vụ ngoài (ví dụ Telegram) đã được cấu hình đúng nếu không có mục việc cần gửi.
-
-## Thay đổi tần suất triển khai
-
-Muốn quét đơn thường xuyên hơn thì cần thay lịch trong `vercel.json` và xác nhận lịch đó được hỗ trợ bởi hosting plan/runtime đang dùng. Không dùng các hướng dẫn cũ về cron-job.org, GitHub Actions hay QStash như cấu hình mặc định của project; repository hiện chỉ khai báo hai lịch ở trên. Khi thay đổi lịch, cập nhật tài liệu này cùng thay đổi cấu hình và xác minh sau deploy.
-
-## Nguồn mã
-
-- [Lịch commit](../../vercel.json)
-- [Xác thực cron dùng chung](../../src/server/infrastructure/cron-auth.ts)
-- [Xử lý hết hạn đơn](../../src/server/modules/orders/expire-orders.controller.ts)
-- [Worker Telegram outbox](../../src/server/modules/telegram/telegram-outbox.controller.ts)
-- [Endpoint purge hội thoại](../../src/server/modules/assistant/assistant.controller.ts)
-- [Hằng số thời hạn đơn](../../src/shared/constants/index.ts)
+Endpoint cũ `/api/cron/purge-conversations` hỗ trợ POST với Bearer auth, chưa
+được khai báo lịch trong các profile hiện tại. Nếu cần tự dọn hội thoại, thêm
+scheduler riêng và kiểm tra retention policy trước khi bật. Không nhầm endpoint
+chỉ đọc status với các processor có ghi dữ liệu.

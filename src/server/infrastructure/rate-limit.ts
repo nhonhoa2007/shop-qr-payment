@@ -1,6 +1,6 @@
 /**
  * Rate Limiting Utility
- * Provides distributed sliding window rate limiter backed by Redis (Upstash)
+ * Provides distributed fixed-window rate limiting backed by Redis (Upstash)
  * with transparent in-memory fallback for local development and unit tests.
  */
 
@@ -51,36 +51,39 @@ export function checkRateLimit(
 }
 
 /**
- * Distributed Sliding Window Rate Limiter
+ * Distributed Fixed Window Rate Limiter
  * Tương thích Serverless Next.js, lưu trữ phiên gọi qua Redis HTTP
- * Sử dụng cơ chế INCR và EXPIRE nguyên tử để triệt tiêu Race Condition
+ * Dùng một Lua script cho INCR + PEXPIRE; không chuyển sang bộ nhớ riêng khi Redis lỗi
  */
 export async function checkDistributedRateLimit(
   key: string,
   limit: number = 10,
   windowMs: number = 60_000
-): Promise<{ allowed: boolean; remaining: number; resetAt: number; source: 'REDIS' | 'IN_MEMORY' }> {
+): Promise<{ allowed: boolean; remaining: number; resetAt: number; source: 'REDIS' | 'IN_MEMORY' | 'UNAVAILABLE' }> {
   const redisKey = `ratelimit:${key}`;
-  const ttlSeconds = Math.ceil(windowMs / 1000);
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(windowMs) || windowMs < 1) {
+    throw new RangeError('Rate limit and window must be positive integers');
+  }
 
   if (redis.isRemoteConfigured()) {
     try {
-      const count = await redis.incr(redisKey);
-      if (count === 1) {
-        await redis.expire(redisKey, ttlSeconds);
-      }
+      const { count, ttlMs } = await redis.consumeRateLimit(redisKey, windowMs);
       const allowed = count <= limit;
       return {
         allowed,
         remaining: Math.max(0, limit - count),
-        resetAt: Date.now() + windowMs,
+        resetAt: Date.now() + ttlMs,
         source: 'REDIS',
       };
-    } catch (err) {
-      console.warn('[Distributed RateLimit] Redis error, fallback to in-memory:', err);
+    } catch {
+      console.warn(JSON.stringify({ event: 'rate_limit', source: 'REDIS', status: 'unavailable' }));
+      return { allowed: false, remaining: 0, resetAt: Date.now() + windowMs, source: 'UNAVAILABLE' };
     }
   }
 
+  if (process.env.REQUIRE_DISTRIBUTED_REDIS === 'true') {
+    return { allowed: false, remaining: 0, resetAt: Date.now() + windowMs, source: 'UNAVAILABLE' };
+  }
   const syncResult = checkRateLimit(key, limit, windowMs);
   return { ...syncResult, source: 'IN_MEMORY' };
 }

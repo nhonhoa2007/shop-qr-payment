@@ -1,12 +1,8 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
-    {
-      "path": "/api/cron/expire-orders",
-      "schedule": "0 0 * * *"
-    },
-    {
-      "path": "/api/cron/process-telegram-outbox",
-      "schedule": "* * * * *"
-    }
+    { "path": "/api/cron/expire-orders", "schedule": "* * * * *" },
+    { "path": "/api/cron/process-telegram-outbox", "schedule": "* * * * *" },
+    { "path": "/api/cron/process-background-jobs", "schedule": "*/5 * * * *" }
   ]
 }

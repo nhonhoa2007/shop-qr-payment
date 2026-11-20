@@ -1,6 +1,6 @@
 # Assistant Grounding & Safety Offline Evaluation Report
 
-**Generated At:** 2026-11-19T05:28:16.250Z
+**Generated At:** 2026-11-20T01:54:06.109Z
 **Total Test Cases:** 100 (Train: 50, Dev: 25, Held-Out: 25)
 **Execution Environment:** Isolated, network-free fake-provider evaluation
 

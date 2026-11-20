@@ -97,7 +97,9 @@ export async function listAdminAuditLogs(
     offset?: number;
   }
 ): Promise<{ logs: AdminAuditLogDto[]; total: number }> {
-  const where: any = {};
+  const mutableActions = ['TELEGRAM_OUTBOX', 'BACKGROUND_JOB', 'BACKGROUND_SCAN_CURSOR'];
+  if (filter.action && mutableActions.includes(filter.action)) return { logs: [], total: 0 };
+  const where: any = { action: { notIn: mutableActions } };
   if (filter.entityType) where.entityType = filter.entityType;
   if (filter.entityId) where.entityId = filter.entityId;
   if (filter.actorId) where.actorId = filter.actorId;

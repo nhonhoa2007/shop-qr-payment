@@ -92,7 +92,7 @@ Admin duyệt trên web hoặc Telegram đều gọi approveAndFulfillOrder. Ser
 
 Tạo vận đơn thành công lưu Shipment và PROCESSING. GHN webhook đồng bộ SHIPPING/COMPLETED, sổ kho, log và thông báo; hủy/hoàn hàng có xử lý kho/hoàn tiền tương ứng. Đơn REVIEW do ADMIN xử lý: hủy và hoàn, hoặc ghi vận chuyển ngoài kèm mã vận đơn và tham chiếu đồng ý của khách.
 
-Đơn chưa trả tiền có hạn 15 phút. Lazy check/cron dọn quá hạn, nhả kho và coupon. **vercel.json hiện lập lịch expire-orders mỗi ngày lúc 00:00 UTC**, nên job này không chạy mỗi 15 phút; hạn nghiệp vụ và lịch quét là hai việc khác nhau. Cron outbox chạy mỗi phút. Endpoint purge-conversations có trong code nhưng chưa được lên lịch trong vercel.json.
+Đơn chưa trả tiền có hạn 15 phút. Lazy check/cron dọn quá hạn, nhả kho và coupon. **Profile vercel.json lập lịch expiry/Telegram mỗi phút, report queue mỗi 5 phút**. Service vẫn giữ grace thanh toán 5 phút; hạn nghiệp vụ và thời điểm quét là hai việc khác nhau. Worker độc lập dùng cùng engine job, có profile external scheduler. Endpoint purge-conversations có trong code nhưng chưa được lên lịch trong vercel.json.
 
 Đối chiếu: [nạp ví](../../src/server/modules/wallet/wallet-topup.service.ts) · [chi/hoàn ví](../../src/server/modules/wallet/wallet.service.ts) · [hoàn từng phần](../../src/server/modules/wallet/refund-case.service.ts) · [fulfillment](../../src/server/modules/orders/order-fulfillment.service.ts) · [xử lý REVIEW](../../src/server/modules/admin/fulfillment-review.controller.ts) · [bank review](../../src/server/modules/admin/bank-review.controller.ts) · [lịch cron](../../vercel.json)
 
@@ -319,7 +319,8 @@ Bảng được lấy từ các file route thực tế. Đây là điểm vào H
 
 ## Tác vụ vận hành và công cụ
 
-- `expire-orders`: giải phóng đơn quá hạn, tồn đã giữ và coupon; lịch hiện tại `0 0 * * *` trong vercel.json (07:00 giờ Việt Nam).
+- `expire-orders`: giải phóng đơn quá hạn, tồn đã giữ và coupon theo batch; profile Vercel dùng `* * * * *`, vẫn áp dụng grace 5 phút.
+- `process-background-jobs`: report queue bền vững, profile Vercel `*/5 * * * *`; vòng worker cũng xử lý queue này.
 
 - `process-telegram-outbox`: chạy mỗi phút để gửi/retry thông báo Telegram.
 
@@ -337,3 +338,5 @@ Bảng được lấy từ các file route thực tế. Đây là điểm vào H
 
 
 Phạm vi kiểm kê: **73 file API route**, **31 trang**, 7 sơ đồ.
+
+Phần hoàn thiện vận hành sau mốc tài liệu nền: [hướng dẫn tối ưu](OPTIMIZATION_IMPLEMENTATION.md).

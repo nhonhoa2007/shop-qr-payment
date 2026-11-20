@@ -1,0 +1,102 @@
+{
+  "generatedAt": "2026-11-20T10:42:10.429Z",
+  "baseline": "29290f6",
+  "runtime": "v22.23.5",
+  "database": "PostgreSQL 18.6 on x86_64-pc-linux-gnu, compiled by gcc (GCC) 16.2.1 20260810, 64-bit",
+  "counts": {
+    "products": 5000,
+    "variants": 3334,
+    "orders": 30000,
+    "reviews": 30000
+  },
+  "connectionLimit": 5,
+  "warmupIterations": 3,
+  "cache": "in-memory; cleared before each sample",
+  "results": [
+    {
+      "name": "storefront-home-cold",
+      "variant": "before",
+      "iterations": 20,
+      "meanMs": 23.11783469999991,
+      "p95Ms": 25.645379999999932,
+      "maximumHeapDeltaBytes": 1665248
+    },
+    {
+      "name": "storefront-home-cold",
+      "variant": "after",
+      "iterations": 20,
+      "meanMs": 6.745136000000002,
+      "p95Ms": 7.195067999999992,
+      "maximumHeapDeltaBytes": 203216
+    },
+    {
+      "name": "catalog-newest-cold",
+      "variant": "before",
+      "iterations": 20,
+      "meanMs": 18.385278000000064,
+      "p95Ms": 20.378944999999476,
+      "maximumHeapDeltaBytes": 1517296
+    },
+    {
+      "name": "catalog-newest-cold",
+      "variant": "after",
+      "iterations": 20,
+      "meanMs": 5.834207000000015,
+      "p95Ms": 6.339445000000524,
+      "maximumHeapDeltaBytes": 128280
+    },
+    {
+      "name": "catalog-price-cold",
+      "variant": "before",
+      "iterations": 20,
+      "meanMs": 4.790902149999965,
+      "p95Ms": 5.35381899999993,
+      "maximumHeapDeltaBytes": 234832
+    },
+    {
+      "name": "catalog-price-cold",
+      "variant": "after",
+      "iterations": 20,
+      "meanMs": 3.970744199999899,
+      "p95Ms": 4.094159000000218,
+      "maximumHeapDeltaBytes": 112256
+    },
+    {
+      "name": "admin-orders-first-page",
+      "variant": "before",
+      "iterations": 20,
+      "meanMs": 660.1747544500001,
+      "p95Ms": 702.6262070000012,
+      "maximumHeapDeltaBytes": 68465928
+    },
+    {
+      "name": "admin-orders-first-page",
+      "variant": "after",
+      "iterations": 20,
+      "meanMs": 3.0207351499997457,
+      "p95Ms": 3.505946999997832,
+      "maximumHeapDeltaBytes": 179328
+    },
+    {
+      "name": "dashboard-month-cold",
+      "variant": "before",
+      "iterations": 20,
+      "meanMs": 100.17496785000003,
+      "p95Ms": 114.15709799999968,
+      "maximumHeapDeltaBytes": 11850744
+    },
+    {
+      "name": "dashboard-month-cold",
+      "variant": "after",
+      "iterations": 20,
+      "meanMs": 22.65741605000021,
+      "p95Ms": 25.84718900000007,
+      "maximumHeapDeltaBytes": 786752
+    }
+  ],
+  "limitations": [
+    "Synthetic local fixture; not a production SLO",
+    "Heap delta is a process observation, not an allocation profiler",
+    "Price-ordering baseline has the known page-local sorting bug; correctness is checked separately"
+  ]
+}

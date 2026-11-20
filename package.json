@@ -5,7 +5,11 @@
   "scripts": {
     "verify": "npm run test && npm run test:integration && npm run lint && npm run arch:check && npm run build",
     "dev": "next dev",
-    "build": "next build",
+    "ops:check": "node --experimental-strip-types --env-file-if-exists=.env scripts/check-runtime-config.ts",
+    "bench:optimization": "node --expose-gc --experimental-strip-types --import ./scripts/register-alias.mjs scripts/benchmark-optimization.ts",
+    "worker:once": "node --experimental-strip-types --env-file-if-exists=.env --import ./scripts/register-alias.mjs scripts/process-background-jobs.ts",
+    "worker:start": "npm run worker:once -- --watch",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "node ./node_modules/eslint/bin/eslint.js .",
     "arch:check": "depcruise src --config .dependency-cruiser.cjs",

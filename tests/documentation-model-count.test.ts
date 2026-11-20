@@ -47,13 +47,13 @@ describe('Task 7: Documentation and UML Model Count Consistency', () => {
     }
   });
 
-  it('ensures README.md states exactly 34 Prisma models and 40–60 product models', () => {
+  it('ensures README.md documents the current Prisma model count and catalog target', () => {
     assert.ok(fs.existsSync(README_PATH), 'README.md must exist');
     const readme = fs.readFileSync(README_PATH, 'utf8');
 
     assert.ok(
-      readme.includes('34 Prisma models') || readme.includes('34 models') || readme.includes('34 database models'),
-      'README must mention 34 Prisma models'
+      readme.includes(`${fs.readFileSync(path.join(PROJECT_ROOT, 'prisma/schema.prisma'), 'utf8').match(/^model\s+\w+\s*\{/gm)?.length} Prisma models`),
+      'README must match the current Prisma schema model count'
     );
     assert.ok(
       readme.includes('40–60') || readme.includes('40-60'),

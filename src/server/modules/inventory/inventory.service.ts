@@ -210,78 +210,105 @@ export async function quarantineReturnedStock(
 /**
  * Tác vụ định kỳ (Cron / Background Worker) tự động quét và hủy các đơn hàng chưa thanh toán đã quá hạn.
  */
-export async function expireUnpaidOrders(prisma: PrismaClient): Promise<number> {
-  const now = new Date();
+export interface OrderExpiryOptions {
+  batchSize?: number;
+  timeBudgetMs?: number;
+  monotonicNow?: () => number;
+  now?: Date;
+}
+
+export interface OrderExpiryResult {
+  scanned: number;
+  expiredCount: number;
+  skipped: number;
+  failed: number;
+  expiredTopups: number;
+  hasMore: boolean;
+}
+
+/** A bounded pass; subsequent scheduler ticks drain the remaining backlog. */
+export async function processExpiredOrders(
+  prisma: PrismaClient,
+  options: OrderExpiryOptions = {},
+): Promise<OrderExpiryResult> {
+  const requestedSize = options.batchSize ?? 50;
+  if (!Number.isSafeInteger(requestedSize) || requestedSize < 1 || requestedSize > 200) {
+    throw new RangeError('Expiry batchSize must be an integer between 1 and 200');
+  }
+  const timeBudgetMs = options.timeBudgetMs ?? 20_000;
+  if (!Number.isSafeInteger(timeBudgetMs) || timeBudgetMs < 1 || timeBudgetMs > 60_000) {
+    throw new RangeError('Expiry timeBudgetMs must be between 1 and 60000');
+  }
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
+  const deadline = monotonicNow() + timeBudgetMs;
+  const now = options.now ?? new Date();
   const expiryCutoff = new Date(now.getTime() - PAYMENT_EXPIRY_GRACE_MS);
-  const expiredOrders = await prisma.order.findMany({
-    where: {
-      status: 'PENDING',
-      paymentStatus: 'UNPAID',
-      expiresAt: { lt: expiryCutoff },
+  if (!Number.isFinite(expiryCutoff.getTime())) throw new RangeError('Invalid expiry cutoff');
+  const candidates = await prisma.order.findMany({
+    where: { status: 'PENDING', paymentStatus: 'UNPAID', expiresAt: { lt: expiryCutoff } },
+    orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+    take: requestedSize + 1,
+    select: {
+      id: true, couponId: true, userId: true,
+      items: { select: { productId: true, variantId: true, quantity: true } },
     },
-    include: { items: true },
   });
+  const orders = candidates.slice(0, requestedSize);
+  const result: OrderExpiryResult = {
+    scanned: 0, expiredCount: 0, skipped: 0, failed: 0,
+    expiredTopups: 0, hasMore: candidates.length > requestedSize,
+  };
 
-  for (const order of expiredOrders) {
-    await prisma.$transaction(async (tx) => {
-      const updated = await tx.order.updateMany({
-        where: {
-          id: order.id,
-          status: 'PENDING',
-          paymentStatus: 'UNPAID',
-          expiresAt: { lt: expiryCutoff },
-        },
-        data: {
-          status: 'CANCELLED',
-          paymentStatus: 'EXPIRED',
-        },
-      });
-
-      if (updated.count > 0) {
-        await tx.paymentRequest.updateMany({
+  for (const order of orders) {
+    if (monotonicNow() >= deadline) { result.hasMore = true; break; }
+    result.scanned += 1;
+    try {
+      const expired = await prisma.$transaction(async (tx) => {
+        const updated = await tx.order.updateMany({
           where: {
-            orderId: order.id,
-            status: 'PENDING',
-            expiresAt: { lte: expiryCutoff },
+            id: order.id, status: 'PENDING', paymentStatus: 'UNPAID',
+            expiresAt: { lt: expiryCutoff },
           },
+          data: { status: 'CANCELLED', paymentStatus: 'EXPIRED' },
+        });
+        if (updated.count !== 1) return false;
+        await tx.paymentRequest.updateMany({
+          where: { orderId: order.id, status: 'PENDING', expiresAt: { lte: expiryCutoff } },
           data: { status: 'EXPIRED' },
         });
-
         await releaseOrderStock(tx, order.items, `order:${order.id}:expire`);
-
         if (order.couponId) {
           await tx.coupon.update({
-            where: { id: order.couponId },
-            data: { usedCount: { decrement: 1 } },
+            where: { id: order.couponId }, data: { usedCount: { decrement: 1 } },
           });
-
-          await tx.order.update({
-            where: { id: order.id },
-            data: { couponUsageClaimedAt: null },
-          });
-
+          await tx.order.update({ where: { id: order.id }, data: { couponUsageClaimedAt: null } });
           if (order.userId && 'couponUsage' in tx && typeof (tx as any).couponUsage?.deleteMany === 'function') {
             await (tx as any).couponUsage.deleteMany({
-              where: {
-                couponId: order.couponId,
-                userId: order.userId,
-                orderId: order.id,
-              },
+              where: { couponId: order.couponId, userId: order.userId, orderId: order.id },
             });
           }
         }
-      }
-    });
+        return true;
+      });
+      if (expired) result.expiredCount += 1;
+      else result.skipped += 1;
+    } catch {
+      // The transaction rolls back all stock/coupon/request changes for this
+      // order; continue draining the batch and retry it on a later tick.
+      result.failed += 1;
+    }
   }
-
-  await prisma.paymentRequest.updateMany({
-    where: {
-      kind: 'WALLET_TOPUP',
-      status: 'PENDING',
-      expiresAt: { lte: expiryCutoff },
-    },
+  const topups = await prisma.paymentRequest.updateMany({
+    where: { kind: 'WALLET_TOPUP', status: 'PENDING', expiresAt: { lte: expiryCutoff } },
     data: { status: 'EXPIRED' },
   });
+  result.expiredTopups = topups.count;
+  return result;
+}
 
-  return expiredOrders.length;
+/** Backwards-compatible facade used by the lazy expiry path. */
+export async function expireUnpaidOrders(prisma: PrismaClient, options: OrderExpiryOptions = {}): Promise<number> {
+  const result = await processExpiredOrders(prisma, options);
+  if (result.failed > 0) throw new Error('Order expiry batch contains failed transactions');
+  return result.expiredCount;
 }

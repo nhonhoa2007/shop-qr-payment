@@ -49,7 +49,7 @@ Catalog quản lý Brand, Category, Product, ProductVariant, thông số có ngu
 
 Giỏ lưu ở Zustand. Khi đặt hàng, server xác thực lại sản phẩm, biến thể, giá, khả năng tương thích, mã giảm giá, địa chỉ/packing và phí giao. Giao dịch ghi Order, snapshot OrderItem, claim kho/coupon, PaymentRequest nếu cần thanh toán và thông báo outbox. Tiền được tính từ dữ liệu server, không tin tổng tiền do trình duyệt gửi.
 
-Đơn chưa thanh toán có hạn nghiệp vụ 15 phút. `expireUnpaidOrders` giải phóng kho và coupon khi hết hạn; tác vụ có thể được kích hoạt bởi cron hoặc kiểm tra lười trong luồng đọc đơn. Lịch cron trong repository hiện chạy job hết hạn mỗi ngày lúc 00:00 UTC, nên lịch quét không đồng nghĩa với thời gian hết hạn.
+Đơn chưa thanh toán có hạn nghiệp vụ 15 phút. `expireUnpaidOrders` giải phóng kho và coupon khi hết hạn; tác vụ có thể được kích hoạt bởi cron hoặc kiểm tra lười trong luồng đọc đơn. Profile `vercel.json` hiện lên lịch expiry/Telegram mỗi phút và report queue mỗi 5 phút; có profile external scheduler và worker độc lập. Service vẫn giữ grace thanh toán 5 phút; lịch trigger, backlog và grace cùng quyết định thời điểm hủy thực tế.
 
 ### Thanh toán và ví
 
@@ -107,3 +107,5 @@ Integration test cần database test riêng. Kết quả trong `docs/verificatio
 - Tài liệu kế hoạch, sơ đồ UML tháng 10, báo cáo đánh giá và bản nháp học thuật là hồ sơ lịch sử. Chúng có thể chứa quyết định/số liệu cũ và cần đối chiếu trước khi dùng làm đặc tả hiện hành.
 
 Tài liệu không khẳng định hệ thống đã được triển khai production, dữ liệu demo đã được xác minh thương mại, hoặc các dịch vụ ngoài đã được cấp secret và đang hoạt động.
+
+Phần hoàn thiện vận hành sau mốc tài liệu nền: [hướng dẫn tối ưu](docs/architecture/OPTIMIZATION_IMPLEMENTATION.md).

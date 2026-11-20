@@ -31,3 +31,10 @@ Tài liệu này phân biệt hướng dẫn mô tả hiện trạng với hồ 
 ---
 
 Cập nhật chỉ mục: 20/11/2026.
+
+## Tối ưu vận hành và review
+
+- [Triển khai tối ưu](architecture/OPTIMIZATION_IMPLEMENTATION.md)
+- [Checklist hoàn thiện và rollout](architecture/OPTIMIZATION_CHECKLIST.md)
+- [Review tổng thể](verification/optimization-review.md)
+- [Benchmark trước/sau](verification/optimization-benchmark.json)

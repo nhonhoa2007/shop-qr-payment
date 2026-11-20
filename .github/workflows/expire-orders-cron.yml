@@ -1,49 +1,56 @@
-name: Expire Unpaid Orders Cron
+name: Expire Orders and Background Jobs
 
 on:
   schedule:
-    # Chạy mỗi 5 phút tự động
     - cron: '*/5 * * * *'
-  workflow_dispatch: # Cho phép kích hoạt thủ công từ giao diện GitHub Actions
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   cron:
+    name: ${{ matrix.endpoint }}
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.job-timeout-minutes }}
+    concurrency:
+      group: background-cron-${{ matrix.endpoint }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - endpoint: expire-orders
+            timeout-seconds: 90
+            max-attempts: 3
+            job-timeout-minutes: 8
+          - endpoint: process-telegram-outbox
+            timeout-seconds: 90
+            max-attempts: 3
+            job-timeout-minutes: 8
+          - endpoint: process-background-jobs
+            timeout-seconds: 330
+            max-attempts: 2
+            job-timeout-minutes: 14
     steps:
-      - name: Trigger Expire Orders Endpoint
+      - name: Checkout cron client
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/trigger-cron-job.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run authenticated processor
         env:
           APP_URL: ${{ secrets.APP_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
-        run: |
-          if [ -z "$APP_URL" ]; then
-            echo "::error::Secret APP_URL is not set. Please add APP_URL in GitHub Repository Secrets."
-            exit 1
-          fi
-
-          # Strip trailing slash if present
-          CLEAN_APP_URL="${APP_URL%/}"
-          TARGET_URL="${CLEAN_APP_URL}/api/cron/expire-orders"
-
-          echo "Triggering cron job at $TARGET_URL..."
-
-          if [ -n "$CRON_SECRET" ]; then
-            RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X GET \
-              -H "Authorization: Bearer ${CRON_SECRET}" \
-              "$TARGET_URL?secret=$CRON_SECRET")
-          else
-            RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X GET \
-              "$TARGET_URL")
-          fi
-
-          BODY=$(echo "$RESPONSE" | sed '$d')
-          HTTP_STATUS=$(echo "$RESPONSE" | tail -n1 | sed 's/HTTP_STATUS://')
-
-          echo "Response status: $HTTP_STATUS"
-          echo "Response body: $BODY"
-
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
-            echo "Cron triggered successfully."
-          else
-            echo "::error::Failed to trigger cron endpoint. HTTP status: $HTTP_STATUS"
-            exit 1
-          fi
+          CRON_ENDPOINT: ${{ matrix.endpoint }}
+          CRON_TIMEOUT_SECONDS: ${{ matrix.timeout-seconds }}
+          CRON_MAX_ATTEMPTS: ${{ matrix.max-attempts }}
+        run: node scripts/trigger-cron-job.mjs

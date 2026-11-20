@@ -56,7 +56,7 @@ The **active registry** below is checked against `prisma/schema.prisma` by `npm 
 | 29 | `PurchaseOrder` | ACTIVE | M5 | Procurement purchase order aggregate, lifecycle FSM, and totals |
 | 30 | `PurchaseOrderItem` | ACTIVE | M5 | Purchase order line item with ordered/received quantities and BigInt unit cost |
 | 31 | `SerializedUnit` | ACTIVE | M5 | Serialized unit tracking with nullable unique serial/IMEI identifiers |
-| 32 | `AdminAuditLog` | ACTIVE | M5 | Immutable redacted administrative and sensitive operations audit log |
+| 32 | `AdminAuditLog` | ACTIVE | M5 | Append-only redacted administrative audit; separate action namespaces for versioned durable jobs, outbox and scan cursors |
 | 33 | `WarrantyClaim` | ACTIVE | M6 | Warranty claim with validated timeline/evidence JSON, versioned FSM and replacement unit tracking |
 | 34 | `ReturnRequest` | ACTIVE | M6 | Partial return request with bounded items/timeline JSON, quarantine FSM and disposition lifecycle |
 | 35 | `PaymentRequest` | ACTIVE | SePay | Durable order and wallet top-up request with QR, expiry, ownership, and idempotency state |

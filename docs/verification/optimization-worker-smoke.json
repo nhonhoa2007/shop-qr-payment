@@ -1,0 +1,13 @@
+{
+  "generatedAt": "2026-11-20T11:30:19.127Z",
+  "runtime": "v22.23.5",
+  "status": "PASS",
+  "gracefulSigterm": true,
+  "completedJobs": [
+    "expire-orders",
+    "telegram-outbox",
+    "reports"
+  ],
+  "persistedReport": "SUCCEEDED",
+  "startupUsesTestsDirectory": false
+}

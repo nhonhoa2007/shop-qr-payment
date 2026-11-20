@@ -65,9 +65,9 @@ Khách đã đăng nhập có thể chat CSKH, nhận thông báo realtime, lưu
 | Email | Resend cho OTP tài khoản |
 | Ảnh | Upload service ưu tiên R2, có nhánh Cloudinary/local |
 | AI | HTTP provider tùy cấu hình; fake provider khi chưa cấu hình |
-| Cron | Hết hạn đơn mỗi ngày theo `vercel.json`; Telegram outbox mỗi phút |
+| Cron / worker | Profile Vercel: expiry và Telegram mỗi phút, report mỗi 5 phút; hỗ trợ worker độc lập / external scheduler |
 
-Đơn hết hạn sau 15 phút theo hạn nghiệp vụ. Job hết hạn hiện chạy theo lịch hằng ngày và có kiểm tra lười trong luồng đọc đơn; purge hội thoại có endpoint nhưng chưa được khai báo trong `vercel.json`. Xem [CRON_SETUP.md](architecture/CRON_SETUP.md) để biết giới hạn và xác thực.
+Đơn có hạn thanh toán 15 phút và grace 5 phút trước khi cron hủy. Profile Vercel lên lịch expiry/Telegram mỗi phút, report mỗi 5 phút; có kiểm tra lười trong luồng đọc đơn và worker độc lập. Purge hội thoại có endpoint nhưng chưa có lịch trong các profile hiện tại. Xem [CRON_SETUP.md](architecture/CRON_SETUP.md) để biết giới hạn và xác thực.
 
 ## Tài liệu kỹ thuật liên quan
 
@@ -76,3 +76,5 @@ Khách đã đăng nhập có thể chat CSKH, nhận thông báo realtime, lưu
 - [Schema Prisma](../prisma/schema.prisma)
 - [Cấu hình môi trường](../.env.example)
 - [Chỉ mục tài liệu và tài liệu lịch sử](README.md)
+
+Phần hoàn thiện vận hành sau mốc tài liệu nền: [hướng dẫn tối ưu](architecture/OPTIMIZATION_IMPLEMENTATION.md).
