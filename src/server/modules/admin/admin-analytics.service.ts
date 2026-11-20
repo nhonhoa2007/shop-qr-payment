@@ -58,6 +58,7 @@ export interface AdminAnalyticsSummary {
   todayRevenueGrowth: number;
   totalOrders: number;
   todayOrders: number;
+  periodOrdersCount?: number;
   pendingOrdersCount: number;
   processingOrdersCount: number;
   lowStockCount: number;
@@ -79,13 +80,35 @@ export interface AdminAnalyticsResponse {
   summary: AdminAnalyticsSummary;
   ordersByStatus: Record<string, number>;
   revenueTrend: RevenueTrendItem[];
+  previousRevenueTrend?: RevenueTrendItem[];
   /** Số khách hàng mới đăng ký theo 12 tháng gần nhất (bucket tháng hiện tại ở cuối) */
   newCustomersTrend: CustomerTrendItem[];
   paymentMethodDistribution: PaymentMethodDistribution;
+  paymentDistributionSampleCount?: number;
   urgentActions: UrgentAction[];
   recentOrders: RecentOrderDto[];
   topProducts: TopProductDto[];
   range?: AnalyticsRange;
+}
+
+export function getPreviousRevenueStart(currentStart: Date, range: AnalyticsRange): Date {
+  const previousStart = new Date(currentStart);
+  previousStart.setDate(previousStart.getDate() - (range === 'today' ? 1 : range === '7days' ? 7 : 30));
+  return previousStart;
+}
+
+export function buildRevenueComparison(
+  range: AnalyticsRange,
+  currentStart: Date,
+  paidOrders: Array<{ totalAmount: number; createdAt: Date }>
+): { current: RevenueTrendItem[]; previous: RevenueTrendItem[] } {
+  const previousStart = getPreviousRevenueStart(currentStart, range);
+  const currentOrders = paidOrders.filter((order) => order.createdAt >= currentStart);
+  const previousOrders = paidOrders.filter((order) => order.createdAt >= previousStart && order.createdAt < currentStart);
+  return {
+    current: buildRevenueTrend(currentStart, currentOrders, range),
+    previous: buildRevenueTrend(previousStart, previousOrders, range),
+  };
 }
 
 /**
@@ -119,6 +142,7 @@ export function calculateQrMatchRate(matchedCount: number, totalCount: number): 
 export function calculatePaymentMethodDistribution(
   orders: Array<{
     transaction?: { bankName: string | null } | null;
+    bankTransfers?: Array<{ bankName: string | null }> | null;
     shipment?: { codAmount: number } | null;
   }>
 ): PaymentMethodDistribution {
@@ -136,11 +160,14 @@ export function calculatePaymentMethodDistribution(
   let codCount = 0;
 
   for (const order of orders) {
-    if (order.transaction?.bankName === 'SHOP_WALLET') {
+    const bankName = order.bankTransfers?.[0]?.bankName ?? order.transaction?.bankName;
+    const hasBankPayment = (order.bankTransfers && order.bankTransfers.length > 0) || Boolean(order.transaction);
+
+    if (bankName === 'SHOP_WALLET') {
       walletCount++;
-    } else if (order.shipment && order.shipment.codAmount > 0 && !order.transaction) {
+    } else if (order.shipment && order.shipment.codAmount > 0 && !hasBankPayment) {
       codCount++;
-    } else if (order.transaction) {
+    } else if (hasBankPayment) {
       vietqrCount++;
     } else {
       codCount++;

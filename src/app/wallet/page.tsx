@@ -26,15 +26,15 @@ export default async function WalletPage() {
     userId: session.user.id,
     balance: wallet.balance,
     createdAt: new Date().toISOString(),
-    updatedAt: wallet.updatedAt.toISOString(),
-    transactions: wallet.transactions.map((t) => ({
+    updatedAt: typeof wallet.updatedAt === 'string' ? wallet.updatedAt : wallet.updatedAt.toISOString(),
+    transactions: (wallet.transactions || []).map((t) => ({
       id: t.id,
       walletId: t.walletId,
       amount: t.amount,
       type: t.type,
       orderId: t.orderId,
       description: t.description,
-      createdAt: t.createdAt.toISOString(),
+      createdAt: typeof t.createdAt === 'string' ? t.createdAt : t.createdAt.toISOString(),
     })) as WalletTransaction[],
   };
 

@@ -58,7 +58,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: Boolean(result),
         data: result,
-        method: 'IP_ESTIMATE',
+        method: 'IP_GEOLOCATION',
         ...(result ? {} : { error: 'Không thể ước lượng khu vực từ mạng hiện tại.' }),
       }, { status: result ? 200 : 422 });
     }
@@ -98,7 +98,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: false,
         data: result,
-        method: 'DEVICE_LOCATION',
+        method: 'GPS',
         error: 'Dịch vụ phân tích vị trí tạm thời không phản hồi. Vui lòng thử lại.',
         cache: cacheStatus,
       }, { status: 503 });
@@ -107,7 +107,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       data: result,
-      method: 'DEVICE_LOCATION',
+      method: 'GPS',
       accuracy: typeof body.accuracy === 'number' ? body.accuracy : null,
       cache: cacheStatus,
     });

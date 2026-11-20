@@ -2,6 +2,7 @@ import { prisma } from '@server/database/prisma';
 import { createGHNShipment, GHNShipmentError } from '@server/modules/shipping/ghn.service';
 import { pusherServer } from '@server/infrastructure/pusher';
 import { createNotification } from '@server/modules/notifications/notifications.service';
+import { assertOrderSerializationReady } from '@server/modules/inventory/serialized-unit.service';
 
 export interface ApproveAndFulfillResult {
   success: boolean;
@@ -44,7 +45,7 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
       orderId: order.id,
       orderCode: order.orderCode,
       trackingCode: order.shipment.trackingCode,
-      shippingFee: order.shipment.shippingFee,
+      shippingFee: Number(order.shipment.shippingFee),
       carrier: order.shipment.carrier,
       expectedDeliveryTime: order.shipment.estimatedArrival,
       isAlreadyProcessed: true,
@@ -73,6 +74,34 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
   if (!order.toDistrictId || !order.toWardCode) {
     return { success: false, orderId, orderCode: order.orderCode, error: 'Đơn hàng thiếu địa bàn nhận hàng GHN' };
   }
+
+  // 3. Serialization check: thiết bị chính phải gán đủ Serial/IMEI trước khi giao
+  if ('serializedUnit' in db && typeof (db as any).serializedUnit?.findMany === 'function') {
+    const serializationCheck = await assertOrderSerializationReady(db, order.id);
+    if (!serializationCheck.ready) {
+      return {
+        success: false,
+        orderId: order.id,
+        orderCode: order.orderCode,
+        error: `Đơn hàng chưa gán đủ số Serial/IMEI trước khi giao (thiếu ${serializationCheck.missingCount} unit)`,
+      };
+    }
+  }
+
+  // Đơn hàng giá trị cao (> 5.000.000đ) vượt hạn mức bảo hiểm mặc định GHN -> Chuyển sang REVIEW trực tiếp
+  if (BigInt(order.totalAmount) > 5_000_000n) {
+    await db.order.updateMany({
+      where: { id: order.id, fulfillmentState: 'NONE' },
+      data: { fulfillmentState: 'REVIEW' },
+    });
+    return {
+      success: false,
+      orderId: order.id,
+      orderCode: order.orderCode,
+      error: 'Đơn hàng giá trị cao (>5.000.000đ) vượt hạn mức bảo hiểm tự động của GHN; đã chuyển sang kiểm tra thủ công.',
+    };
+  }
+
   const claimed = await db.order.updateMany({
     where: { id: order.id, fulfillmentState: 'NONE', paymentStatus: 'PAID', status: { in: ['CONFIRMED', 'PROCESSING'] } },
     data: { fulfillmentState: 'REQUESTING' },
@@ -83,6 +112,13 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
 
   // 4. Khởi tạo vận đơn GHN
   try {
+    const packing = order.packingSnapshot as {
+      totalWeightGrams?: number;
+      lengthCm?: number;
+      widthCm?: number;
+      heightCm?: number;
+    } | null;
+
     const shipmentResult = await createGHNShipment({
       orderId: order.id,
       orderCode: order.orderCode,
@@ -91,12 +127,16 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
       customerAddress: order.customerAddress,
       toDistrictId: order.toDistrictId,
       toWardCode: order.toWardCode,
+      weight: packing?.totalWeightGrams,
+      length: packing?.lengthCm,
+      width: packing?.widthCm,
+      height: packing?.heightCm,
       items: order.items.map((i) => ({
         name: i.product?.name || 'Sản phẩm',
         quantity: i.quantity,
-        price: i.price,
+        price: Number(i.price),
       })),
-      codAmount: order.paymentStatus === 'PAID' ? 0 : order.totalAmount,
+      codAmount: order.paymentStatus === 'PAID' ? 0 : Number(order.totalAmount),
     });
 
     const shipment = await db.shipment.create({
@@ -104,8 +144,9 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
         orderId: order.id,
         carrier: shipmentResult.carrier,
         trackingCode: shipmentResult.trackingCode,
-        shippingFee: shipmentResult.shippingFee,
-        codAmount: order.paymentStatus === 'PAID' ? 0 : order.totalAmount,
+        shippingFee: BigInt(shipmentResult.shippingFee),
+        codAmount: order.paymentStatus === 'PAID' ? 0n : BigInt(order.totalAmount),
+        weightGrams: packing?.totalWeightGrams ?? null,
         status: 'READY_TO_PICK',
         estimatedArrival: shipmentResult.expectedDeliveryTime,
         shippingLogs: [
@@ -159,7 +200,7 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
       orderId: order.id,
       orderCode: order.orderCode,
       trackingCode: shipment.trackingCode,
-      shippingFee: shipment.shippingFee,
+      shippingFee: Number(shipment.shippingFee),
       carrier: shipment.carrier,
       expectedDeliveryTime: shipment.estimatedArrival,
       isAlreadyProcessed: false,

@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Image from 'next/image';
 import { pusherClient } from '@client/infrastructure/pusher-client';
 import { formatVND, formatCountdown } from '@shared/utils';
+import { PAYMENT_EXPIRY_GRACE_MS } from '@shared/constants';
 import { toast } from 'sonner';
 import {
   QrCode,
@@ -29,7 +30,7 @@ interface WalletTopupModalProps {
   onClose: () => void;
   userId: string;
   userName: string;
-  onTopupSuccess?: (newBalance: number) => void;
+  onTopupSuccess?: (newBalance: number | string) => void;
 }
 
 type TopupStep = 'SELECT_AMOUNT' | 'QR_PAYMENT' | 'SUCCESS';
@@ -56,12 +57,14 @@ export function WalletTopupModal({
   const [topupData, setTopupData] = useState<WalletTopupResponse | null>(null);
   const [expiresAt, setExpiresAt] = useState<number>(0);
   const [timeLeft, setTimeLeft] = useState<number>(0);
+  const [awaitingSettlement, setAwaitingSettlement] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<{
-    newBalance: number;
-    amount: number;
+    newBalance: number | string | bigint;
+    amount: number | string | bigint;
     topupCode: string;
   } | null>(null);
+  const topupIdempotencyKeyRef = useRef<string | null>(null);
 
   // Khôi phục trạng thái ban đầu khi đóng modal
   const handleResetAndClose = useCallback(() => {
@@ -72,6 +75,8 @@ export function WalletTopupModal({
     setSimulating(false);
     setTopupData(null);
     setSuccessInfo(null);
+    setAwaitingSettlement(false);
+    topupIdempotencyKeyRef.current = null;
     onClose();
   }, [onClose]);
 
@@ -99,10 +104,19 @@ export function WalletTopupModal({
     if (step !== 'QR_PAYMENT' || !expiresAt) return;
 
     const interval = setInterval(() => {
-      const remaining = Math.max(0, expiresAt - Date.now());
-      setTimeLeft(remaining);
-      if (remaining <= 0) {
+      const remaining = expiresAt - Date.now();
+      const settlementRemaining = expiresAt + PAYMENT_EXPIRY_GRACE_MS - Date.now();
+      if (remaining > 0) {
+        setTimeLeft(remaining);
+        setAwaitingSettlement(false);
+      } else if (settlementRemaining > 0) {
+        setTimeLeft(settlementRemaining);
+        setAwaitingSettlement(true);
+      } else {
+        setTimeLeft(0);
+        setAwaitingSettlement(false);
         toast.error('Phiên nạp tiền đã hết hạn. Vui lòng tạo mã QR mới.');
+        topupIdempotencyKeyRef.current = null;
         setStep('SELECT_AMOUNT');
       }
     }, 1000);
@@ -117,7 +131,7 @@ export function WalletTopupModal({
     const channel = pusherClient.subscribe(`private-user-${userId}`);
 
     const handleWalletUpdated = (data: {
-      balance: number;
+      balance: number | string;
       topupCode?: string;
       topupAmount?: number;
     }) => {
@@ -161,27 +175,34 @@ export function WalletTopupModal({
     channel.bind('wallet-updated', handleWalletUpdated);
     channel.bind('payment-success', handlePaymentSuccess);
 
-    // Polling dự phòng mỗi 3.5 giây kiểm tra biến động giao dịch
+    // Polling dự phòng mỗi 3.5 giây đọc trạng thái PaymentRequest bền vững.
     const pollInterval = setInterval(async () => {
       try {
-        const r = await fetch('/api/wallet');
-        const d = await r.json();
-        if (d.success && d.data) {
-          const hasTx = d.data.transactions?.some(
-            (tx: { orderId?: string; description?: string }) =>
-              tx.orderId === topupData.topupCode ||
-              (tx.description && tx.description.includes(topupData.topupCode))
-          );
-          if (hasTx) {
-            setSuccessInfo({
-              newBalance: d.data.balance,
-              amount: topupData.amount,
-              topupCode: topupData.topupCode,
-            });
-            setStep('SUCCESS');
-            onTopupSuccess?.(d.data.balance);
-            toast.success('Nạp tiền vào ví thành công!');
-          }
+        const statusResponse = await fetch(
+          `/api/payments/${encodeURIComponent(topupData.topupCode)}`,
+          { cache: 'no-store' }
+        );
+        if (!statusResponse.ok) return;
+        const statusBody = await statusResponse.json();
+        if (statusBody.data?.status === 'EXPIRED') {
+          toast.error('Phiên nạp tiền đã hết hạn. Vui lòng tạo mã QR mới.');
+          topupIdempotencyKeyRef.current = null;
+          setAwaitingSettlement(false);
+          setStep('SELECT_AMOUNT');
+          return;
+        }
+        if (statusBody.data?.status === 'COMPLETED') {
+          const walletResponse = await fetch('/api/wallet', { cache: 'no-store' });
+          const walletBody = await walletResponse.json();
+          const newBalance = walletBody.data?.balance ?? topupData.amount;
+          setSuccessInfo({
+            newBalance,
+            amount: topupData.amount,
+            topupCode: topupData.topupCode,
+          });
+          setStep('SUCCESS');
+          onTopupSuccess?.(newBalance);
+          toast.success('Nạp tiền vào ví thành công!');
         }
       } catch {
         // im lặng bỏ qua lỗi polling
@@ -198,12 +219,14 @@ export function WalletTopupModal({
 
   // Xử lý chọn mốc nạp nhanh
   const handleSelectPreset = (value: number) => {
+    topupIdempotencyKeyRef.current = null;
     setSelectedAmount(value);
     setCustomAmountInput(new Intl.NumberFormat('vi-VN').format(value));
   };
 
   // Xử lý gõ số tiền tùy chọn
   const handleCustomAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    topupIdempotencyKeyRef.current = null;
     const rawVal = e.target.value.replace(/\D/g, '');
     if (!rawVal) {
       setSelectedAmount(0);
@@ -215,7 +238,7 @@ export function WalletTopupModal({
     setCustomAmountInput(new Intl.NumberFormat('vi-VN').format(num));
   };
 
-  // Tạo phiên nạp tiền và nhận thông tin VietQR (Casso)
+  // Tạo phiên nạp tiền và nhận thông tin SePay/VietQR.
   const handleCreateTopup = async () => {
     if (selectedAmount < 10_000) {
       toast.error('Số tiền nạp tối thiểu là 10.000đ');
@@ -228,10 +251,15 @@ export function WalletTopupModal({
 
     setLoading(true);
     try {
+      const idempotencyKey = topupIdempotencyKeyRef.current ?? crypto.randomUUID();
+      topupIdempotencyKeyRef.current = idempotencyKey;
       const res = await fetch('/api/wallet/topup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: selectedAmount }),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-idempotency-key': idempotencyKey,
+        },
+        body: JSON.stringify({ amount: selectedAmount, idempotencyToken: idempotencyKey }),
       });
 
       const json = await res.json();
@@ -241,9 +269,10 @@ export function WalletTopupModal({
       }
 
       setTopupData(json.data);
-      const expireTime = Date.now() + 15 * 60 * 1000;
+      const expireTime = new Date(json.data.expiresAt).getTime();
       setExpiresAt(expireTime);
-      setTimeLeft(15 * 60 * 1000);
+      setTimeLeft(Math.max(0, expireTime - Date.now()));
+      setAwaitingSettlement(false);
       setStep('QR_PAYMENT');
     } catch {
       toast.error('Lỗi kết nối máy chủ khi tạo mã nạp ví');
@@ -301,6 +330,9 @@ export function WalletTopupModal({
   if (!isOpen) return null;
 
   const isAmountValid = selectedAmount >= 10_000 && selectedAmount <= 50_000_000;
+  const transferContent = topupData
+    ? getQrTransferContent(topupData.qrUrl, topupData.topupCode)
+    : '';
 
   return (
     <div
@@ -329,11 +361,11 @@ export function WalletTopupModal({
                 className="text-base font-bold text-gray-900 tracking-tight"
               >
                 {step === 'SELECT_AMOUNT' && 'Nạp tiền vào ví'}
-                {step === 'QR_PAYMENT' && 'Quét mã VietQR để nạp'}
+                {step === 'QR_PAYMENT' && 'Quét mã SePay/VietQR để nạp'}
                 {step === 'SUCCESS' && 'Nạp tiền thành công'}
               </h2>
               <p className="text-[11px] text-gray-500">
-                {step === 'SELECT_AMOUNT' && 'Cộng số dư tự động qua VietQR 24/7'}
+                {step === 'SELECT_AMOUNT' && 'Cộng số dư tự động qua SePay/VietQR 24/7'}
                 {step === 'QR_PAYMENT' && `Mã giao dịch: ${topupData?.topupCode}`}
                 {step === 'SUCCESS' && 'Giao dịch đã được xác nhận nguyên tử'}
               </p>
@@ -453,7 +485,7 @@ export function WalletTopupModal({
                 {loading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Đang khởi tạo mã VietQR...</span>
+                    <span>Đang khởi tạo mã SePay/VietQR...</span>
                   </>
                 ) : (
                   <>
@@ -475,7 +507,9 @@ export function WalletTopupModal({
               <div className="flex items-center justify-between bg-amber-50/80 border border-amber-200/80 rounded-2xl px-4 py-2.5 text-amber-800 text-xs">
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span className="font-medium">Mã QR hết hạn sau:</span>
+                  <span className="font-medium">
+                    {awaitingSettlement ? 'Đang chờ ngân hàng xác nhận:' : 'Mã QR hết hạn sau:'}
+                  </span>
                 </div>
                 <span className="font-mono font-bold text-sm text-amber-900">
                   {formatCountdown(timeLeft)}
@@ -485,7 +519,13 @@ export function WalletTopupModal({
               {/* QR Image Display Container */}
               <div className="flex flex-col items-center justify-center p-4 bg-gray-50 rounded-3xl border border-gray-100">
                 <div className="relative p-3 bg-white rounded-2xl shadow-md border border-gray-200/80">
-                  {topupData.qrUrl ? (
+                  {awaitingSettlement ? (
+                    <div className="w-52 h-52 sm:w-56 sm:h-56 bg-gray-100 rounded-xl flex flex-col items-center justify-center text-gray-600 p-5 text-center">
+                      <Loader2 className="w-10 h-10 animate-spin text-shop-violet mb-3" />
+                      <span className="text-xs font-semibold text-gray-800">Đang xác nhận giao dịch đã chuyển</span>
+                      <span className="text-[11px] text-gray-500 mt-1">Không quét hoặc chuyển thêm tiền bằng mã này.</span>
+                    </div>
+                  ) : topupData.qrUrl ? (
                     <Image
                       src={topupData.qrUrl}
                       alt="VietQR Topup"
@@ -499,7 +539,7 @@ export function WalletTopupModal({
                     <div className="w-52 h-52 sm:w-56 sm:h-56 bg-gray-100 rounded-xl flex flex-col items-center justify-center text-gray-400 p-4 text-center">
                       <QrCode className="w-16 h-16 text-gray-500 mb-2" />
                       <span className="text-xs font-semibold text-gray-700">
-                        Mã VietQR Napas 24/7
+                        Mã SePay/VietQR 24/7
                       </span>
                       <span className="text-[11px] text-gray-500 mt-1">
                         Quét bằng app ngân hàng
@@ -510,7 +550,7 @@ export function WalletTopupModal({
                   <div className="mt-2 text-center">
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                       <Sparkles className="w-3 h-3" />
-                      VietQR Napas 24/7
+                      SePay/VietQR 24/7
                     </span>
                   </div>
                 </div>
@@ -521,6 +561,7 @@ export function WalletTopupModal({
               </div>
 
               {/* Transfer Details Card */}
+              {!awaitingSettlement && (
               <div className="bg-gray-50 rounded-2xl p-4 border border-gray-200/80 space-y-3 text-xs">
                 {/* Bank Name */}
                 <div className="flex items-center justify-between">
@@ -529,7 +570,7 @@ export function WalletTopupModal({
                     Ngân hàng:
                   </span>
                   <span className="font-semibold text-gray-900">
-                    {topupData.bankInfo?.bankName || 'MB Bank (Napas 247)'}
+                    {topupData.bankInfo?.bankName || '(Chưa cấu hình)'}
                   </span>
                 </div>
 
@@ -538,13 +579,13 @@ export function WalletTopupModal({
                   <span className="text-gray-500">Số tài khoản:</span>
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono font-bold text-gray-900">
-                      {topupData.bankInfo?.accountNo || '970422123456789'}
+                      {topupData.bankInfo?.accountNo || '(Chưa cấu hình)'}
                     </span>
                     <button
                       type="button"
                       onClick={() =>
                         handleCopy(
-                          topupData.bankInfo?.accountNo || '970422123456789',
+                          topupData.bankInfo?.accountNo || '',
                           'Số tài khoản'
                         )
                       }
@@ -564,7 +605,7 @@ export function WalletTopupModal({
                 <div className="flex items-center justify-between">
                   <span className="text-gray-500">Chủ tài khoản:</span>
                   <span className="font-semibold text-gray-900">
-                    {topupData.bankInfo?.accountName || 'SHOP QR PAYMENT'}
+                    {topupData.bankInfo?.accountName || '(Chưa cấu hình)'}
                   </span>
                 </div>
 
@@ -597,12 +638,12 @@ export function WalletTopupModal({
                       Nội dung CK (bắt buộc):
                     </span>
                     <span className="font-mono font-extrabold text-sm text-amber-950">
-                      {topupData.topupCode}
+                      {transferContent}
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleCopy(topupData.topupCode, 'Nội dung chuyển khoản')}
+                    onClick={() => handleCopy(transferContent, 'Nội dung chuyển khoản')}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-200/70 hover:bg-amber-300 text-amber-900 font-semibold text-[11px] transition shadow-2xs"
                   >
                     {copiedField === 'Nội dung chuyển khoản' ? (
@@ -619,17 +660,22 @@ export function WalletTopupModal({
                   </button>
                 </div>
               </div>
+              )}
 
               {/* Realtime Waiting Pulse Banner */}
               <div className="flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-2xl bg-purple-50 text-shop-violet text-xs font-medium border border-purple-100">
                 <div className="w-3 h-3 rounded-full bg-shop-violet animate-ping shrink-0" />
-                <span>Đang chờ chuyển tiền... Số dư tự động cộng sau 1-3 giây</span>
+                <span>
+                  {awaitingSettlement
+                    ? 'Đang đối chiếu giao dịch đã chuyển trước hạn...'
+                    : 'Đang chờ chuyển tiền... Số dư tự động cộng sau 1-3 giây'}
+                </span>
               </div>
 
               {/* Actions Footer */}
               <div className="space-y-2 pt-1">
                 {/* Sandbox / Dev Test Helper Button — chỉ render ở môi trường dev */}
-                {isDevSandbox && (
+                {isDevSandbox && !awaitingSettlement && (
                   <button
                     type="button"
                     onClick={handleSimulatePayment}
@@ -650,14 +696,19 @@ export function WalletTopupModal({
                   </button>
                 )}
 
+                {!awaitingSettlement && (
                 <button
                   type="button"
-                  onClick={() => setStep('SELECT_AMOUNT')}
+                  onClick={() => {
+                    topupIdempotencyKeyRef.current = null;
+                    setStep('SELECT_AMOUNT');
+                  }}
                   className="w-full text-center text-xs text-gray-500 hover:text-gray-800 py-1 transition flex items-center justify-center gap-1"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Chọn lại số tiền khác</span>
                 </button>
+                )}
               </div>
             </div>
           )}
@@ -724,3 +775,12 @@ export function WalletTopupModal({
 }
 
 export default WalletTopupModal;
+
+function getQrTransferContent(qrUrl: string | undefined, fallback: string): string {
+  if (!qrUrl) return fallback;
+  try {
+    return new URL(qrUrl).searchParams.get('des')?.trim() || fallback;
+  } catch {
+    return fallback;
+  }
+}

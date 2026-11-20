@@ -1,17 +1,31 @@
-export function formatVND(amount: number): string {
+export function formatVND(amount: number | bigint | string): string {
+  let val: number | bigint;
+  if (typeof amount === 'string') {
+    try {
+      val = BigInt(amount);
+    } catch {
+      val = Number(amount) || 0;
+    }
+  } else {
+    val = amount;
+  }
   return new Intl.NumberFormat('vi-VN', {
     style: 'currency',
     currency: 'VND',
-  }).format(amount);
+  }).format(val);
 }
 
 export function formatTime(dateStr: string | Date): string {
+  if (!dateStr) return '';
   const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 }
 
 export function formatDate(dateStr: string | Date): string {
+  if (!dateStr) return '';
   const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleDateString('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -20,7 +34,12 @@ export function formatDate(dateStr: string | Date): string {
 }
 
 export function formatDateTime(dateStr: string | Date): string {
-  return `${formatDate(dateStr)} ${formatTime(dateStr)}`;
+  const d = formatDate(dateStr);
+  const t = formatTime(dateStr);
+  if (!d && !t) return '';
+  if (!d) return t;
+  if (!t) return d;
+  return `${d} ${t}`;
 }
 
 export function formatCountdown(ms: number): string {
@@ -109,5 +128,6 @@ export function getShipmentStatusColor(status: string): string {
 }
 
 export * from './product-variants.ts';
+export * from './money.ts';
 
 

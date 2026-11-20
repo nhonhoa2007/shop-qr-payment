@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { useCartStore } from '@client/stores/cart-store';
 import { formatVND } from '@shared/utils';
-import { calculateDiscount } from '@shared/utils/checkout';
+import { calculateDiscountBigInt } from '@shared/utils/checkout';
+import { CheckoutCoupons } from '@client/components/coupon/CheckoutCoupons';
 import { getErrorMessage } from '@shared/errors';
 import {
   Tag,
@@ -25,18 +26,31 @@ import { VIETNAM_LOCATIONS } from '@shared/constants/vietnam-locations';
 import {
   classifyLocationAccuracy,
   formatAccuracy,
+  getAddressAutofillLevel,
+  getLocationAreaCandidate,
   isBetterLocationSample,
   type DeviceLocationSample,
+  type LocationAreaCandidate,
   type LocationQuality,
 } from '@client/lib/geolocation';
 
 interface CheckoutFormProps {
   initialName?: string;
   initialEmail?: string;
+  onTotalsChange?: (totals: CheckoutPriceSummary) => void;
+}
+
+export interface CheckoutPriceSummary {
+  subtotal: number;
+  shippingFee: number;
+  discountAmount: number;
+  totalAmount: number;
+  shippingReady: boolean;
 }
 
 interface CreateOrderResponse {
   orderId?: string;
+  paymentRequired?: boolean;
   error?: string;
 }
 
@@ -44,7 +58,10 @@ interface AppliedCoupon {
   code: string;
   discountType: string;
   discountValue: number;
-  maxDiscount: number | null;
+  maxDiscount: string | number | null;
+  fixedDiscountAmount?: string | null;
+  percentageRate?: number | null;
+  minOrderAmount: string | number;
 }
 
 type PaymentMethodType = 'VIETQR' | 'WALLET';
@@ -68,12 +85,15 @@ interface DetectedLocationState {
   accuracy: number;
   quality: LocationQuality;
   matchLevel: LocationMatchLevel;
+  areaCandidate: LocationAreaCandidate | null;
+  confirmedArea: boolean;
 }
 
-const LOCATION_COLLECTION_MS = 10_000;
+const LOCATION_COLLECTION_MS = 2_000;
+const LOCATION_FIX_TIMEOUT_MS = 8_000;
 const LOCATION_REQUEST_TIMEOUT_MS = 20_000;
 
-export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFormProps) {
+export function CheckoutForm({ initialName = '', initialEmail = '', onTotalsChange }: CheckoutFormProps) {
   const router = useRouter();
   const { data: session } = useSession();
   const items = useCartStore((s) => s.items);
@@ -83,8 +103,9 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [couponCodeInput, setCouponCodeInput] = useState('');
-  const [applyingCoupon, setApplyingCoupon] = useState(false);
-  const [appliedCoupon, setAppliedCoupon] = useState<AppliedCoupon | null>(null);
+  const [applyingContext, setApplyingContext] = useState<{ context: string; requestId: number } | null>(null);
+  const [couponSelection, setCouponSelection] = useState<(AppliedCoupon & { context: string }) | null>(null);
+  const couponRequestRef = useRef(0);
 
   // Payment method state
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('VIETQR');
@@ -100,6 +121,9 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
   // Geolocation only provides an editable suggestion; user-confirmed fields remain authoritative.
   const [locating, setLocating] = useState(false);
   const [detectedLocation, setDetectedLocation] = useState<DetectedLocationState | null>(null);
+  const hasAutofilledLocation = Boolean(
+    detectedLocation && detectedLocation.quality !== 'UNRELIABLE' && detectedLocation.matchLevel !== 'NONE'
+  );
   const locationRunRef = useRef(0);
   const locationWatchRef = useRef<number | null>(null);
   const locationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -160,6 +184,9 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
   const quoteKey = JSON.stringify({ toDistrictId: selectedDistrictId, toWardCode: selectedWardCode, items: items.map((item) => ({ productId: item.productId, variantId: item.variantId, quantity: item.quantity })) });
   const quoteReady = destinationReady && settledQuoteKey === quoteKey;
   const subtotal = quoteReady && quotedSubtotal !== null ? quotedSubtotal : getTotalAmount();
+  const couponContext = `${session?.user?.id ?? 'guest'}:${subtotal}`;
+  const appliedCoupon = couponSelection?.context === couponContext ? couponSelection : null;
+  const applyingCoupon = applyingContext?.context === couponContext;
   const calculatingShipping = destinationReady && !quoteReady;
 
   // Auto-calculate dynamic GHN shipping fee only after the full hierarchy is valid.
@@ -220,6 +247,26 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
     setSelectedWardCode(wardCode);
   };
 
+  const handleConfirmDetectedArea = () => {
+    const area = detectedLocation?.areaCandidate;
+    if (!area) return;
+
+    addressRevisionRef.current += 1;
+    setSelectedProvinceId(area.provinceId);
+    setSelectedDistrictId(area.districtId ?? 0);
+    setSelectedWardCode('');
+    setSpecificAddress('');
+    setDetectedLocation({
+      ...detectedLocation,
+      areaCandidate: null,
+      confirmedArea: true,
+      matchLevel: area.districtId ? 'DISTRICT' : 'PROVINCE',
+    });
+    toast.info(area.districtId
+      ? 'Đã chọn tỉnh và quận gợi ý. Vui lòng chọn phường và nhập số nhà.'
+      : 'Đã chọn tỉnh gợi ý. Vui lòng chọn quận, phường và nhập số nhà.');
+  };
+
   const applyDetectedLocation = (
     data: ReverseGeocodeSuggestion,
     sample: DeviceLocationSample,
@@ -230,13 +277,15 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
       return;
     }
 
-    const province = data.provinceId
+    const quality = classifyLocationAccuracy(sample.accuracy);
+    const autofillLevel = getAddressAutofillLevel(quality, data.matchLevel);
+    const province = autofillLevel !== 'NONE' && data.provinceId
       ? VIETNAM_LOCATIONS.find((item) => item.id === data.provinceId) ?? null
       : null;
-    const district = province && data.districtId
+    const district = province && (autofillLevel === 'DISTRICT' || autofillLevel === 'WARD') && data.districtId
       ? province.districts.find((item) => item.id === data.districtId) ?? null
       : null;
-    const ward = district && data.wardCode
+    const ward = district && autofillLevel === 'WARD' && data.wardCode
       ? district.wards.find((item) => item.code === data.wardCode) ?? null
       : null;
 
@@ -247,7 +296,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
         (ward?.code ?? '') !== selectedWardCode
       )
     );
-    const detectedSpecificAddress = data.specificAddress.trim();
+    const detectedSpecificAddress = quality !== 'UNRELIABLE' ? data.specificAddress.trim() : '';
 
     if (province) {
       setSelectedProvinceId(province.id);
@@ -255,23 +304,26 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
       setSelectedWardCode(ward?.code ?? '');
 
       // Không giữ số nhà cũ khi địa giới đổi. Nếu provider không có số nhà/đường,
-      // để trống để người dùng bắt buộc xác nhận thay vì ghép hai địa chỉ khác nhau.
+      // để trống để người dùng bổ sung thay vì ghép hai địa chỉ khác nhau.
       if (hierarchyChanged) setSpecificAddress(detectedSpecificAddress);
       else if (detectedSpecificAddress) setSpecificAddress(detectedSpecificAddress);
     }
     // Không áp địa chỉ đường khi chưa khớp được tỉnh: tránh ghép với địa giới cũ.
 
-    const quality = classifyLocationAccuracy(sample.accuracy);
     const label = data.fullDisplayName || [data.wardName, data.districtName, data.provinceName].filter(Boolean).join(', ');
     setDetectedLocation({
       label: label || 'Đã nhận tọa độ nhưng chưa nhận diện được địa chỉ',
       accuracy: sample.accuracy,
       quality,
-      matchLevel: data.matchLevel,
+      matchLevel: autofillLevel,
+      areaCandidate: quality === 'UNRELIABLE' ? getLocationAreaCandidate(data) : null,
+      confirmedArea: false,
     });
 
-    if (data.matchLevel === 'WARD') {
-      toast.success('Đã điền địa chỉ gợi ý. Vui lòng kiểm tra trước khi đặt hàng.');
+    if (quality === 'UNRELIABLE') {
+      toast.info('Vị trí còn sai số lớn. Hãy xác nhận khu vực gợi ý hoặc chọn địa chỉ thủ công.');
+    } else if (autofillLevel === 'WARD') {
+      toast.success('Đã tự động điền địa chỉ từ vị trí hiện tại.');
     } else {
       toast.info('Chỉ nhận diện được một phần khu vực. Vui lòng chọn các mục còn thiếu.');
     }
@@ -317,19 +369,6 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
       }
 
       const sample: DeviceLocationSample = bestSample;
-      const quality = classifyLocationAccuracy(sample.accuracy);
-      if (quality === 'UNRELIABLE') {
-        setDetectedLocation({
-          label: 'Vị trí thiết bị chưa đủ chính xác để điền địa chỉ',
-          accuracy: sample.accuracy,
-          quality,
-          matchLevel: 'NONE',
-        });
-        setLocating(false);
-        toast.info('Vị trí sai lệch quá lớn. Vui lòng chọn địa chỉ thủ công.');
-        return;
-      }
-
       const controller = new AbortController();
       locationAbortRef.current = controller;
       const requestTimeout = setTimeout(() => controller.abort(), LOCATION_REQUEST_TIMEOUT_MS);
@@ -377,9 +416,16 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
         };
         if (isBetterLocationSample(sample, bestSample)) bestSample = sample;
         if (classifyLocationAccuracy(sample.accuracy) === 'PRECISE') void reverseBestSample();
+        else if (!locationTimerRef.current) {
+          locationTimerRef.current = setTimeout(() => void reverseBestSample(), LOCATION_COLLECTION_MS);
+        }
       },
       (geoError) => {
         if (completed || runId !== locationRunRef.current) return;
+        if (bestSample) {
+          void reverseBestSample();
+          return;
+        }
         completed = true;
         cleanup();
         setLocating(false);
@@ -388,16 +434,22 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
           : 'Không lấy được vị trí thiết bị. Vui lòng chọn địa chỉ thủ công.';
         toast.error(message);
       },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: LOCATION_REQUEST_TIMEOUT_MS }
+      { enableHighAccuracy: true, maximumAge: 60_000, timeout: LOCATION_FIX_TIMEOUT_MS }
     );
-
-    locationTimerRef.current = setTimeout(() => void reverseBestSample(), LOCATION_COLLECTION_MS);
   };
 
   // Calculate discount & totals
   const effectiveShippingFee = isFreeShipping || subtotal >= 500_000 ? 0 : shippingFee;
-  const discountAmount = appliedCoupon ? calculateDiscount(appliedCoupon, subtotal, effectiveShippingFee) : 0;
+  const discountAmount = appliedCoupon ? Number(calculateDiscountBigInt({
+    ...appliedCoupon,
+    fixedDiscountAmount: appliedCoupon.fixedDiscountAmount == null ? null : BigInt(appliedCoupon.fixedDiscountAmount),
+    maxDiscount: appliedCoupon.maxDiscount == null ? null : BigInt(appliedCoupon.maxDiscount),
+  }, BigInt(subtotal), BigInt(effectiveShippingFee))) : 0;
   const finalTotalAmount = Math.max(0, subtotal + effectiveShippingFee - discountAmount);
+
+  useEffect(() => {
+    onTotalsChange?.({ subtotal, shippingFee: effectiveShippingFee, discountAmount, totalAmount: finalTotalAmount, shippingReady: quoteReady });
+  }, [onTotalsChange, subtotal, effectiveShippingFee, discountAmount, finalTotalAmount, quoteReady]);
 
   // Kiểm tra số dư ví có đủ thanh toán đơn hàng không
   const isWalletEligible = session?.user?.id && walletBalance !== null && walletBalance >= finalTotalAmount;
@@ -409,37 +461,44 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
     return parts.join(', ');
   }, [specificAddress, currentWard, currentDistrict, currentProvince]);
 
-  const handleApplyCoupon = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!couponCodeInput.trim()) return;
+  useEffect(() => {
+    // Revalidate against the new cart/account rather than keeping a stale preview.
+    couponRequestRef.current += 1;
+  }, [subtotal, session?.user?.id]);
 
-    setApplyingCoupon(true);
+  const handleApplyCoupon = async (code: string) => {
+    if (!code.trim() || applyingCoupon) return;
+    const requestId = ++couponRequestRef.current;
+
+    setApplyingContext({ context: couponContext, requestId });
     try {
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          code: couponCodeInput.trim().toUpperCase(),
+          code: code.trim().toUpperCase(),
           subtotal,
         }),
       });
 
       const data = await res.json();
+      if (requestId !== couponRequestRef.current) return;
       if (!res.ok || !data.coupon) {
         throw new Error(data.error || 'Mã giảm giá không hợp lệ');
       }
 
-      setAppliedCoupon(data.coupon);
+      setCouponSelection({ ...data.coupon, context: couponContext });
+      setCouponCodeInput(data.coupon.code);
       toast.success(`Đã áp dụng mã "${data.coupon.code}" thành công!`);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Mã giảm giá không hợp lệ');
+      if (requestId === couponRequestRef.current) toast.error(err instanceof Error ? err.message : 'Mã giảm giá không hợp lệ');
     } finally {
-      setApplyingCoupon(false);
+      setApplyingContext(active => active?.requestId === requestId ? null : active);
     }
   };
 
   const handleRemoveCoupon = () => {
-    setAppliedCoupon(null);
+    setCouponSelection(null);
     setCouponCodeInput('');
     toast.info('Đã hủy áp dụng mã giảm giá');
   };
@@ -500,6 +559,13 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
         throw new Error(data.error || 'Lỗi tạo đơn hàng');
       }
 
+      if (data.paymentRequired === false) {
+        toast.success('Đơn hàng miễn phí đã được xác nhận!');
+        clearCart();
+        router.push(`/payment/${data.orderId}`);
+        return;
+      }
+
       // 2. Phân nhánh xử lý theo phương thức thanh toán đã chọn
       if (paymentMethod === 'WALLET') {
         const payRes = await fetch('/api/wallet/pay', {
@@ -518,7 +584,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
         return;
       }
 
-      // Mặc định: Chuyển sang trang hiển thị VietQR (Casso)
+      // Mặc định: Chuyển sang trang hiển thị SePay/VietQR.
       toast.success('Đặt hàng thành công! Đang chuyển đến cổng thanh toán QR...');
       clearCart();
       router.push(`/payment/${data.orderId}`);
@@ -626,7 +692,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
             {locating ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Đang định vị GPS...</span>
+                <span>Đang tìm vị trí...</span>
               </>
             ) : (
               <>
@@ -648,12 +714,33 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
             }`} />
             <div className="flex-1 min-w-0">
               <span className="font-semibold block mb-0.5">
-                {detectedLocation.matchLevel === 'WARD' ? 'Địa chỉ gợi ý — cần kiểm tra' : 'Vị trí chỉ mang tính ước lượng'}
+                {detectedLocation.confirmedArea
+                  ? 'Đã chọn khu vực gợi ý'
+                  : hasAutofilledLocation
+                    ? 'Đã tự động điền địa chỉ'
+                    : 'Vị trí chỉ mang tính ước lượng'}
               </span>
               <span className="leading-relaxed block">{detectedLocation.label}</span>
               <span className="block mt-1 opacity-80">
-                Sai lệch thiết bị: {formatAccuracy(detectedLocation.accuracy)}. Vui lòng xác nhận số nhà và khu vực bên dưới.
+                Sai lệch thiết bị: {formatAccuracy(detectedLocation.accuracy)}.
+                {hasAutofilledLocation
+                  ? ' Bạn có thể chỉnh sửa hoặc bổ sung các mục còn thiếu bên dưới.'
+                  : !detectedLocation.confirmedArea && ' Vui lòng xác nhận khu vực gợi ý hoặc chọn địa chỉ thủ công.'}
               </span>
+              {detectedLocation.areaCandidate && (
+                <button
+                  type="button"
+                  onClick={handleConfirmDetectedArea}
+                  className="mt-2 rounded-full bg-amber-900 px-3 py-1.5 text-white font-semibold hover:bg-amber-800 cursor-pointer"
+                >
+                  Dùng {detectedLocation.areaCandidate.districtName
+                    ? `${detectedLocation.areaCandidate.districtName}, ${detectedLocation.areaCandidate.provinceName}`
+                    : detectedLocation.areaCandidate.provinceName}
+                </button>
+              )}
+              {detectedLocation.confirmedArea && (
+                <span className="block mt-1 font-medium">Tiếp tục chọn phường/xã và nhập số nhà trước khi đặt hàng.</span>
+              )}
             </div>
             <button
               type="button"
@@ -829,7 +916,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
       <div className="bg-white rounded-[28px] p-6 sm:p-8 shadow-card space-y-4">
         <h2 className="font-semibold text-base text-ink-black tracking-[-0.031em] flex items-center justify-between">
           <span>Phương thức thanh toán</span>
-          <span className="text-xs font-normal text-muted-gray">Chọn 1 trong 3 kênh</span>
+          <span className="text-xs font-normal text-muted-gray">Chọn 1 trong 2 kênh</span>
         </h2>
 
         <div className="grid grid-cols-1 gap-3">
@@ -937,6 +1024,8 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
           <span>Mã giảm giá / Voucher</span>
         </h2>
 
+        <CheckoutCoupons subtotal={subtotal} shippingFee={effectiveShippingFee} onSelect={handleApplyCoupon} applying={applyingCoupon} />
+
         {appliedCoupon ? (
           <div className="flex items-center justify-between p-3 bg-canvas-mist rounded-full">
             <div className="flex items-center gap-2 pl-2">
@@ -962,6 +1051,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
             <input
               type="text"
               placeholder="Nhập mã ưu đãi..."
+              aria-label="Nhập mã giảm giá"
               value={couponCodeInput}
               onChange={(e) => setCouponCodeInput(e.target.value.toUpperCase())}
               className="flex-1 px-4 py-2 rounded-full border border-ink-black/10 bg-white uppercase text-xs font-medium text-ink-black placeholder:text-muted-gray focus:outline-none focus:border-shop-violet/40 tracking-wider"
@@ -969,7 +1059,7 @@ export function CheckoutForm({ initialName = '', initialEmail = '' }: CheckoutFo
             <button
               type="button"
               disabled={applyingCoupon || !couponCodeInput.trim()}
-              onClick={handleApplyCoupon}
+              onClick={() => handleApplyCoupon(couponCodeInput)}
               className="bg-ink-black text-white px-5 py-2 rounded-full text-xs font-medium hover:bg-slate-ink disabled:opacity-40 transition tracking-[-0.014em]"
             >
               {applyingCoupon ? 'Đang kiểm tra...' : 'Áp dụng'}

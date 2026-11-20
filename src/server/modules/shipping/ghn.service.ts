@@ -41,6 +41,9 @@ export interface GHNCreateOrderParams {
   }[];
   codAmount?: number;
   weight?: number; // grams
+  length?: number; // cm
+  width?: number; // cm
+  height?: number; // cm
   note?: string | null;
 }
 
@@ -151,7 +154,6 @@ export async function calculateGHNFee(
         headers: {
           'Content-Type': 'application/json',
           Token: GHN_TOKEN,
-          ...(GHN_SHOP_ID ? { ShopId: GHN_SHOP_ID } : {}),
         },
         body: JSON.stringify({
           from_district_id: GHN_FROM_DISTRICT_ID,
@@ -177,6 +179,9 @@ export async function calculateGHNFee(
             source: 'GHN_API',
           };
         }
+      } else {
+        const errJson = await response.json().catch(() => null);
+        console.warn('GHN fee API returned non-200:', response.status, errJson);
       }
     } catch (err) {
       console.warn('GHN fee calculation failed, falling back to heuristic fee:', err);
@@ -241,6 +246,9 @@ export async function createGHNShipment(
           to_district_id: params.toDistrictId,
           cod_amount: params.codAmount || 0,
           weight: Math.max(100, totalWeight),
+          length: params.length,
+          width: params.width,
+          height: params.height,
           service_type_id: 2,
           items: params.items.map((i) => ({
             name: i.name,

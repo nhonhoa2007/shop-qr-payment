@@ -5,6 +5,7 @@ import { prisma } from '@server/database/prisma';
 import { createNotification } from '@server/modules/notifications/notifications.service';
 import { pusherServer } from '@server/infrastructure/pusher';
 import { invalidateAnalyticsCache } from '@server/infrastructure/redis';
+import { BUSINESS_MAX_VND } from '@shared/utils/money';
 import {
   type BankTransactionPayload,
   getTransactionId,
@@ -12,8 +13,14 @@ import {
   parseTopupCodeFromDescription,
   evaluateWebhookDecision,
 } from '@server/modules/payment/vietqr-parser.service';
-import { processWalletTopup, getWalletTopupSession } from '@server/modules/wallet/wallet-topup.service';
-import { formatPaidOrderMessage, sendTelegramMessage } from '@server/infrastructure/telegram';
+import {
+  completeLegacyWalletTopupSession,
+  processWalletTopup,
+  getWalletTopupSession,
+} from '@server/modules/wallet/wallet-topup.service';
+import { applyCassoOrderPayment } from '@server/modules/payment/casso-order-payment.service';
+import { OrderPaymentStateError } from '@server/modules/payment/bank-order-payment.service';
+import { scheduleTelegramOutboxFastPath } from '@server/modules/telegram/telegram-outbox.fast-path';
 
 interface CassoWebhookBody {
   data?: BankTransactionPayload[];
@@ -28,6 +35,7 @@ function safeCompare(a: string, b: string): boolean {
 
 export async function POST(req: Request) {
   try {
+    let telegramOutboxEnqueued = false;
     const signature = req.headers.get('secure-token');
     const expectedSecret = process.env.CASSO_WEBHOOK_SECRET;
     if (!expectedSecret || !signature || !safeCompare(signature, expectedSecret)) {
@@ -41,9 +49,21 @@ export async function POST(req: Request) {
       const transactionId = getTransactionId(txn);
       const topupCode = parseTopupCodeFromDescription(txn.description);
       const matchedCode = parseOrderCodeFromDescription(txn.description);
-      const amount = Number(txn.amount);
-      const validIncomingAmount = Number.isSafeInteger(amount) && amount > 0 && amount <= 2_147_483_647;
-      const storedAmount = Number.isFinite(amount) ? Math.max(-2_147_483_648, Math.min(2_147_483_647, Math.round(amount))) : 0;
+      let parsedBigInt: bigint | null = null;
+      try {
+        if (typeof txn.amount === 'bigint') {
+          parsedBigInt = txn.amount;
+        } else if (typeof txn.amount === 'number' && Number.isFinite(txn.amount)) {
+          parsedBigInt = BigInt(Math.round(txn.amount));
+        } else if (typeof txn.amount === 'string' && /^-?\d+$/.test(txn.amount.trim())) {
+          parsedBigInt = BigInt(txn.amount.trim());
+        }
+      } catch {
+        parsedBigInt = null;
+      }
+      const storedAmount = parsedBigInt != null ? parsedBigInt : 0n;
+      const validIncomingAmount = parsedBigInt != null && parsedBigInt > 0n && parsedBigInt <= BUSINESS_MAX_VND;
+      const amount = Number(storedAmount);
       const order = matchedCode ? await prisma.order.findFirst({
         where: { orderCode: { equals: matchedCode, mode: 'insensitive' } },
         include: { chatRoom: true },
@@ -77,22 +97,50 @@ export async function POST(req: Request) {
         }
         if (Number.isFinite(topupAmount) && topupAmount > 0) {
           try {
-            const topupResult = await prisma.$transaction(async (tx) => {
-              return await processWalletTopup(tx, {
+            const topupAttempt = await prisma.$transaction(async (tx) => {
+              const claimed = await tx.bankTransfer.updateMany({
+                where: {
+                  id: ledger.id,
+                  status: 'PENDING_REVIEW',
+                  reviewReason: null,
+                },
+                data: { status: 'APPLIED_TOPUP', reviewReason: null },
+              });
+              if (claimed.count !== 1) {
+                return { claimed: false as const, result: null };
+              }
+
+              const result = await processWalletTopup(tx, {
                 topupCode,
                 amount: Math.round(topupAmount),
                 bankTransId: transactionId,
                 description: txn.description || `Nạp ví qua chuyển khoản ngân hàng ${topupCode}`,
-              }).then(async (result) => {
-                if (result.success && !result.alreadyProcessed) await tx.bankTransfer.update({ where: { id: ledger.id }, data: { status: 'APPLIED_TOPUP', reviewReason: null } });
-                else await tx.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: result.alreadyProcessed ? 'Giao dịch nạp ví đã được xử lý; kiểm tra mã ngân hàng' : result.error || 'Không thể nạp ví; cần đối soát' } });
-                return result;
               });
+              if (!result.success || result.alreadyProcessed) {
+                throw new Error(
+                  result.alreadyProcessed
+                    ? 'Giao dịch nạp ví đã được xử lý; kiểm tra mã ngân hàng'
+                    : result.error || 'Không thể nạp ví; cần đối soát'
+                );
+              }
+              return { claimed: true as const, result };
             });
+            if (!topupAttempt.claimed || !topupAttempt.result) continue;
+            const topupResult = topupAttempt.result;
+
+            if (topupResult.success && topupResult.legacySession) {
+              await completeLegacyWalletTopupSession(
+                topupCode,
+                topupResult.alreadyProcessed ? undefined : transactionId
+              );
+            }
 
             if (topupResult.success && !topupResult.alreadyProcessed && topupResult.userId) {
+              const jsonSafeBalance = typeof topupResult.newBalance === 'bigint'
+                ? topupResult.newBalance.toString()
+                : topupResult.newBalance;
               await pusherServer.trigger(`private-user-${topupResult.userId}`, 'wallet-updated', {
-                balance: topupResult.newBalance,
+                balance: jsonSafeBalance,
                 topupAmount: Math.round(topupAmount),
                 topupCode,
               });
@@ -111,7 +159,7 @@ export async function POST(req: Request) {
                 data: {
                   topupCode,
                   amount: Math.round(topupAmount),
-                  balance: topupResult.newBalance,
+                  balance: jsonSafeBalance,
                 },
               });
             }
@@ -127,43 +175,45 @@ export async function POST(req: Request) {
         isDuplicateTransaction: false,
         order,
       });
-      if (!order || decision.action === 'SKIP' || order.expiresAt <= new Date()) {
-        await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: !order ? 'Không tìm thấy đơn hàng' : order.expiresAt <= new Date() ? 'Tiền đến sau hạn thanh toán' : decision.action === 'SKIP' ? decision.reason : 'Cần đối soát' } });
+      const receivedAt = txn.when && !Number.isNaN(Date.parse(txn.when))
+        ? new Date(txn.when)
+        : null;
+      const paymentWasLate = Boolean(order && (!receivedAt || receivedAt >= order.expiresAt));
+      if (!order || decision.action === 'SKIP' || paymentWasLate) {
+        await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: !order ? 'Không tìm thấy đơn hàng' : paymentWasLate ? 'Tiền đến sau hạn thanh toán' : decision.action === 'SKIP' ? decision.reason : 'Cần đối soát' } });
         continue;
       }
 
       let createdTransaction;
       try {
         createdTransaction = await prisma.$transaction(async (tx) => {
-          const changed = await tx.order.updateMany({
-            where: { id: order.id, status: 'PENDING', paymentStatus: 'UNPAID', expiresAt: { gt: new Date() } },
-            data: { paymentStatus: 'PAID', status: 'CONFIRMED' },
+          return applyCassoOrderPayment(tx as never, {
+            order,
+            ledgerId: ledger.id,
+            transactionId,
+            storedAmount,
+            description: txn.description || '',
+            bankName: txn.bankSubAccId || null,
+            receivedAt: receivedAt!,
+            rawWebhookData: txn,
+            now: receivedAt!,
           });
-          if (changed.count !== 1) return null;
-
-          const payment = await tx.transaction.create({
-            data: {
-              orderId: order.id,
-              bankTransId: transactionId,
-              amount,
-              description: txn.description || '',
-              bankName: txn.bankSubAccId || null,
-              receivedAt: txn.when ? new Date(txn.when) : new Date(),
-              verified: true,
-              rawWebhookData: txn as unknown as Prisma.InputJsonValue,
-            },
-          });
-          await tx.bankTransfer.update({ where: { id: ledger.id }, data: { status: 'APPLIED_ORDER', reviewReason: null } });
-          return payment;
         });
       } catch (err) {
+        if (err instanceof OrderPaymentStateError) {
+          await prisma.bankTransfer.updateMany({
+            where: { id: ledger.id, status: 'PENDING_REVIEW' },
+            data: { reviewReason: err.message },
+          });
+          continue;
+        }
         if (
           err instanceof Prisma.PrismaClientKnownRequestError &&
           err.code === 'P2002'
         ) {
           // Unique constraint violation (duplicate bankTransId or orderId due to race condition)
           // Gracefully skip to preserve idempotency without failing the webhook request
-          await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: 'Đơn đã được xử lý đồng thời; cần đối soát' } });
+          await prisma.bankTransfer.updateMany({ where: { id: ledger.id, status: 'PENDING_REVIEW' }, data: { reviewReason: 'Đơn đã được xử lý đồng thời; cần đối soát' } });
           continue;
         }
         throw err;
@@ -173,6 +223,7 @@ export async function POST(req: Request) {
         await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: 'Trạng thái đơn đã thay đổi; cần đối soát' } });
         continue;
       }
+      telegramOutboxEnqueued = true;
 
       if (order.userId) {
         await createNotification({
@@ -186,7 +237,7 @@ export async function POST(req: Request) {
         await pusherServer.trigger(
           `private-user-${order.userId}`,
           'payment-success',
-          { orderId: order.orderCode, amount: order.totalAmount }
+          { orderId: order.orderCode, amount: order.totalAmount.toString() }
         );
       }
 
@@ -231,22 +282,9 @@ export async function POST(req: Request) {
         console.error('[Casso Webhook] Pusher admin trigger error:', pusherErr);
       }
 
-      // Bắn thông báo Telegram cho Admin khi đơn hàng được thanh toán VietQR (non-blocking)
-      try {
-        const paidTelegramPayload = formatPaidOrderMessage({
-          id: order.id,
-          orderCode: order.orderCode,
-          customerName: order.customerName,
-          totalAmount: order.totalAmount,
-          paymentMethod: 'Chuyển khoản VietQR',
-        });
-        void sendTelegramMessage(paidTelegramPayload).catch((err) => {
-          console.error('[Casso Webhook] Telegram notification error:', err);
-        });
-      } catch (telegramErr) {
-        console.error('[Casso Webhook] Telegram format error:', telegramErr);
-      }
     }
+
+    if (telegramOutboxEnqueued) scheduleTelegramOutboxFastPath();
 
     return NextResponse.json({ success: true });
   } catch (error) {

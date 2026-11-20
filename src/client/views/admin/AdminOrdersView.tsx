@@ -5,6 +5,26 @@ import { formatVND, formatDateTime, getStatusLabel, getStatusColor } from '@shar
 import { toast } from 'sonner';
 import Link from 'next/link';
 import { Check, User, Phone, Mail, MapPin, FileText } from 'lucide-react';
+import { AdminFilterMenu } from '@client/components/admin/AdminFilterMenu';
+import { filterAdminOrders } from '@client/lib/admin-order-filter';
+
+const STATUS_OPTIONS = [
+  { value: 'ALL', label: 'Tất cả tiến độ' },
+  { value: 'PENDING', label: 'Chờ thanh toán' },
+  { value: 'CONFIRMED', label: 'Đã xác nhận' },
+  { value: 'PROCESSING', label: 'Đang xử lý' },
+  { value: 'SHIPPING', label: 'Đang giao' },
+  { value: 'COMPLETED', label: 'Hoàn thành' },
+  { value: 'CANCELLED', label: 'Đã hủy' },
+];
+
+const PAYMENT_OPTIONS = [
+  { value: 'ALL', label: 'Tất cả thanh toán' },
+  { value: 'UNPAID', label: 'Chưa thanh toán' },
+  { value: 'PAID', label: 'Đã thanh toán' },
+  { value: 'EXPIRED', label: 'Hết hạn' },
+  { value: 'REFUNDED', label: 'Hoàn tiền' },
+];
 
 export interface AdminOrder {
   id: string;
@@ -16,8 +36,6 @@ export interface AdminOrder {
   totalAmount: number;
   status: string;
   paymentStatus: string;
-  fulfillmentState?: string;
-  shipment?: { trackingCode: string } | null;
   note?: string;
   createdAt: string;
   items: {
@@ -28,11 +46,11 @@ export interface AdminOrder {
   }[];
 }
 
-export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[] }) {
+export function AdminOrdersView({ initialOrders, initialQuery = '', initialStatus = 'ALL' }: { initialOrders: AdminOrder[]; initialQuery?: string; initialStatus?: string }) {
   const [orders, setOrders] = useState<AdminOrder[]>(initialOrders);
-  const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [filterStatus, setFilterStatus] = useState<string>(initialStatus);
   const [filterPayment, setFilterPayment] = useState<string>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   const handleUpdate = async (orderId: string, payload: { status: string }) => {
@@ -47,7 +65,7 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
       if (!res.ok) throw new Error(data.error);
 
       setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: data.order?.status || o.status, paymentStatus: data.order?.paymentStatus || o.paymentStatus, fulfillmentState: data.order?.fulfillmentState || o.fulfillmentState } : o))
+        prev.map((o) => (o.id === orderId ? { ...o, ...payload } : o))
       );
       toast.success('Đã cập nhật trạng thái đơn hàng!');
     } catch (err: unknown) {
@@ -57,36 +75,7 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
     }
   };
 
-  const handleFulfillmentReview = async (orderId: string, outcome: 'NOT_CREATED' | 'CREATED') => {
-    const trackingCode = outcome === 'CREATED' ? window.prompt('Nhập mã vận đơn thật đã kiểm tra trên GHN:') : '';
-    if (trackingCode === null) return;
-    const feeInput = outcome === 'CREATED' ? window.prompt('Phí GHN thực tế (VND):') : '0';
-    if (feeInput === null) return;
-    const note = window.prompt('Ghi chú bằng chứng kiểm tra trên GHN (bắt buộc):');
-    if (!note?.trim()) return;
-    setUpdatingId(orderId);
-    try {
-      const res = await fetch('/api/admin/fulfillment-review', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId, outcome, trackingCode, shippingFee: Number(feeInput), note }) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể đối soát GHN');
-      setOrders((current) => current.map((order) => order.id === orderId ? { ...order, status: data.order.status, fulfillmentState: data.order.fulfillmentState } : order));
-      toast.success('Đã ghi nhận kết quả kiểm tra GHN');
-    } catch (err) { toast.error(err instanceof Error ? err.message : 'Lỗi đối soát GHN'); }
-    finally { setUpdatingId(null); }
-  };
-
-  const filteredOrders = orders.filter((o) => {
-    if (filterStatus !== 'ALL' && o.status !== filterStatus) return false;
-    if (filterPayment !== 'ALL' && o.paymentStatus !== filterPayment) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchCode = o.orderCode.toLowerCase().includes(q);
-      const matchName = o.customerName.toLowerCase().includes(q);
-      const matchPhone = o.customerPhone.toLowerCase().includes(q);
-      if (!matchCode && !matchName && !matchPhone) return false;
-    }
-    return true;
-  });
+  const filteredOrders = filterAdminOrders(orders, { status: filterStatus, payment: filterPayment, query: searchQuery });
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8">
@@ -111,31 +100,8 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
             onChange={(e) => setSearchQuery(e.target.value)}
             className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none w-56"
           />
-          <select
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
-            className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none"
-          >
-            <option value="ALL">Tất cả tiến độ</option>
-            <option value="PENDING">Chờ thanh toán</option>
-            <option value="CONFIRMED">Đã xác nhận</option>
-            <option value="PROCESSING">Đang xử lý</option>
-            <option value="SHIPPING">Đang giao</option>
-            <option value="COMPLETED">Hoàn thành</option>
-            <option value="CANCELLED">Đã hủy</option>
-          </select>
-
-          <select
-            value={filterPayment}
-            onChange={(e) => setFilterPayment(e.target.value)}
-            className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none"
-          >
-            <option value="ALL">Tất cả thanh toán</option>
-            <option value="UNPAID">Chưa thanh toán</option>
-            <option value="PAID">Đã thanh toán</option>
-            <option value="EXPIRED">Hết hạn</option>
-            <option value="REFUNDED">Hoàn tiền</option>
-          </select>
+          <AdminFilterMenu label="Lọc tiến độ" value={filterStatus} options={STATUS_OPTIONS} onValueChange={setFilterStatus} />
+          <AdminFilterMenu label="Lọc thanh toán" value={filterPayment} options={PAYMENT_OPTIONS} onValueChange={setFilterPayment} />
         </div>
       </div>
 
@@ -161,8 +127,6 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
                     <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${getStatusColor(order.paymentStatus)}`}>
                       {getStatusLabel(order.paymentStatus)}
                     </span>
-                    {order.fulfillmentState === 'REVIEW' && <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Cần kiểm tra GHN{order.shipment ? ` · ${order.shipment.trackingCode}` : ''}</span>}
-                    {order.fulfillmentState === 'REQUESTING' && <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">Đang gửi yêu cầu GHN</span>}
                   </div>
                   <p className="text-xs text-gray-500 mt-1">
                     Ngày đặt: {formatDateTime(order.createdAt)}
@@ -229,26 +193,14 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-gray-100 bg-gray-50/50 -mx-6 -mb-6 p-4 rounded-b-2xl">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-gray-500 font-medium">Chuyển tiến độ:</span>
-                  {order.status === 'PENDING' && order.paymentStatus === 'PAID' && <button
+                  <button
                     type="button"
                     disabled={updatingId === order.id}
                     onClick={() => handleUpdate(order.id, { status: 'CONFIRMED' })}
                     className="px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-medium transition"
                   >
                     Xác nhận
-                  </button>}
-                  {order.status === 'CONFIRMED' && order.paymentStatus === 'PAID' && order.fulfillmentState === 'NONE' && <button
-                    type="button"
-                    disabled={updatingId === order.id}
-                    onClick={() => handleUpdate(order.id, { status: 'PROCESSING' })}
-                    className="px-3 py-1.5 bg-violet-100 text-violet-700 hover:bg-violet-200 rounded-lg text-xs font-medium transition"
-                  >
-                    Tạo vận đơn GHN
-                  </button>}
-                  {order.fulfillmentState === 'REVIEW' && <>
-                    <button type="button" disabled={updatingId === order.id} onClick={() => void handleFulfillmentReview(order.id, 'NOT_CREATED')} className="px-3 py-1.5 bg-amber-100 text-amber-800 rounded-lg text-xs font-medium disabled:opacity-50">GHN chưa tạo · cho gửi lại</button>
-                    <button type="button" disabled={updatingId === order.id} onClick={() => void handleFulfillmentReview(order.id, 'CREATED')} className="px-3 py-1.5 bg-amber-100 text-amber-800 rounded-lg text-xs font-medium disabled:opacity-50">GHN đã tạo · ghi mã thật</button>
-                  </>}
+                  </button>
                   <button
                     type="button"
                     disabled={updatingId === order.id}
@@ -275,16 +227,14 @@ export function AdminOrdersView({ initialOrders }: { initialOrders: AdminOrder[]
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {order.paymentStatus === 'PAID' ? (
+                {order.paymentStatus === 'PAID' && (
+                  <div className="flex items-center gap-2">
                     <span className="text-xs text-green-700 font-semibold flex items-center gap-1">
                       <Check className="w-3.5 h-3.5" />
                       <span>Đã thanh toán đầy đủ</span>
                     </span>
-                  ) : (
-                    <Link href="/admin/transactions" className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-semibold transition">Đối soát giao dịch</Link>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </div>
           ))

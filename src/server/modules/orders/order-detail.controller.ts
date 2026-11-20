@@ -6,7 +6,8 @@ import { authOptions } from '@server/modules/auth/auth-options';
 import { createNotification } from '@server/modules/notifications/notifications.service';
 import { pusherServer } from '@server/infrastructure/pusher';
 import { formatVND } from '@shared/utils';
-import { releaseOrderStock } from '@server/modules/inventory/inventory.service';
+import { releaseOrderStock, consumeShippedStock } from '@server/modules/inventory/inventory.service';
+import { markOrderUnitsSold } from '@server/modules/inventory/serialized-unit.service';
 import { approveAndFulfillOrder } from '@server/modules/orders/order-fulfillment.service';
 import { refundOrderToWallet } from '@server/modules/wallet/wallet.service';
 import {
@@ -17,6 +18,7 @@ import {
   validateOrderTransition,
 } from '@server/modules/orders/orders.fsm';
 import { resolveOperatorAccess } from '@server/modules/admin/guards';
+import { serializeOrderDto } from '@server/modules/money/money-serialization';
 
 interface UpdateOrderBody {
   status?: unknown;
@@ -39,7 +41,7 @@ export async function GET(
       where: { id },
       include: {
         items: { include: { product: true, variant: true } },
-        transaction: true,
+        bankTransfers: true,
         shipment: true,
         user: { select: { id: true, name: true, email: true, phone: true } },
       },
@@ -54,7 +56,7 @@ export async function GET(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    return NextResponse.json({ order });
+    return NextResponse.json({ order: serializeOrderDto(order) });
   } catch (error) {
     console.error('Get order error:', error);
     return NextResponse.json({ error: 'Lỗi hệ thống' }, { status: 500 });
@@ -157,7 +159,7 @@ export async function PATCH(
       const fulfillment = await approveAndFulfillOrder(currentOrder.id);
       if (!fulfillment.success) return NextResponse.json({ error: fulfillment.error }, { status: 502 });
       const order = await prisma.order.findUnique({ where: { id }, include: { items: { include: { product: true, variant: true } } } });
-      return NextResponse.json({ order });
+      return NextResponse.json({ order: order ? serializeOrderDto(order) : null });
     }
 
     const shouldRefundPaidOrder =
@@ -172,11 +174,22 @@ export async function PATCH(
 
     const updatedOrder = await prisma.$transaction(async (tx) => {
       if (!shouldRefundPaidOrder && nextStatus) {
+        const updateData: { status: OrderStatus; completedAt?: Date } = { status: nextStatus };
+        if (nextStatus === 'COMPLETED') {
+          updateData.completedAt = new Date();
+        }
         const claimed = await tx.order.updateMany({
           where: { id, status: currentOrder.status, paymentStatus: currentOrder.paymentStatus },
-          data: { status: nextStatus },
+          data: updateData,
         });
         if (claimed.count !== 1) throw new Error('Trạng thái đơn đã thay đổi; vui lòng tải lại');
+
+        if (nextStatus === 'SHIPPING' && currentOrder.status !== 'SHIPPING') {
+          await consumeShippedStock(tx, currentOrder.items, `order:${currentOrder.id}:ship`);
+          if ('serializedUnit' in tx && typeof (tx as any).serializedUnit?.updateMany === 'function') {
+            await markOrderUnitsSold(tx, currentOrder.id);
+          }
+        }
       }
 
       if (shouldRefundPaidOrder) {
@@ -191,7 +204,7 @@ export async function PATCH(
         );
         if (!refund.success) throw new Error(refund.error || 'Không thể xử lý hoàn tiền');
       } else if (shouldReleaseStock) {
-        await releaseOrderStock(tx, currentOrder.items);
+        await releaseOrderStock(tx, currentOrder.items, `order:${currentOrder.id}:release`);
 
         // Revert coupon usage if cancelled unpaid
         if (currentOrder.couponId) {
@@ -200,8 +213,13 @@ export async function PATCH(
             data: { usedCount: { decrement: 1 } },
           });
 
-          if (currentOrder.userId) {
-            await tx.couponUsage.deleteMany({
+          await tx.order.update({
+            where: { id: currentOrder.id },
+            data: { couponUsageClaimedAt: null },
+          });
+
+          if (currentOrder.userId && 'couponUsage' in tx && typeof (tx as any).couponUsage?.deleteMany === 'function') {
+            await (tx as any).couponUsage.deleteMany({
               where: {
                 couponId: currentOrder.couponId,
                 userId: currentOrder.userId,
@@ -310,7 +328,7 @@ export async function PATCH(
       console.error('[Order Detail] Pusher admin trigger error:', pusherErr);
     }
 
-    return NextResponse.json({ order: updatedOrder });
+    return NextResponse.json({ order: serializeOrderDto(updatedOrder) });
   } catch (error) {
     console.error('Update order error:', error);
     return NextResponse.json({ error: 'Lỗi cập nhật đơn hàng' }, { status: 500 });
