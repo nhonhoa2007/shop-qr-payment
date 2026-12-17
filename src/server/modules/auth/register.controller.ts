@@ -31,7 +31,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as RegisterBody;
     const name = normalizeText(body.name);
     const email = normalizeEmail(normalizeText(body.email));
-    const password = normalizeText(body.password);
+    const password = typeof body.password === 'string' ? body.password : '';
 
     if (!name || !email || !password) {
       return NextResponse.json({ error: 'Vui lòng điền đầy đủ thông tin' }, { status: 400 });

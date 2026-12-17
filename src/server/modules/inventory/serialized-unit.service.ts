@@ -6,6 +6,9 @@ import type {
   SerializationReadiness,
 } from '@shared/types/serialized-unit';
 
+/**
+ * Chuẩn hóa mã Serial (trim + in hoa) và IMEI1/IMEI2 (loại bỏ dấu gạch ngang, khoảng trắng, dấu chấm).
+ */
 export function normalizeSerialIdentifiers(
   input: SerialIdentifiersInput
 ): NormalizedSerialIdentifiers {
@@ -35,6 +38,9 @@ export function normalizeSerialIdentifiers(
   };
 }
 
+/**
+ * Kiểm tra tính hợp lệ của IMEI1/IMEI2 (đúng 15 chữ số và không trùng nhau).
+ */
 export function validateSerialIdentifiers(
   input: SerialIdentifiersInput
 ): { valid: boolean; error?: string } {
@@ -56,6 +62,9 @@ export function validateSerialIdentifiers(
   return { valid: true };
 }
 
+/**
+ * Che bớt ký tự ở giữa của mã Serial/IMEI để hiển thị an toàn trên UI hoặc log.
+ */
 export function maskIdentifier(identifier: string | null | undefined): string | null {
   if (identifier === null || identifier === undefined) return null;
   if (identifier.length === 0) return '';
@@ -74,6 +83,9 @@ export function maskIdentifier(identifier: string | null | undefined): string | 
   return `${prefix}${'*'.repeat(maskLen)}${suffix}`;
 }
 
+/**
+ * Đăng ký danh sách đơn vị sản phẩm có Serial/IMEI vào kho (`status = 'AVAILABLE'`) khi nhập hàng.
+ */
 export async function registerSerializedUnitsOnReceipt(
   tx: any,
   input: RegisterUnitsInput
@@ -105,10 +117,24 @@ export async function registerSerializedUnitsOnReceipt(
   return { registeredCount: created.length, units: created };
 }
 
+/**
+ * Gán các `SerializedUnit` đang `AVAILABLE` cho dòng hàng của đơn (`ASSIGNED`) bằng CAS update.
+ */
 export async function assignSerializedUnits(
   tx: any,
   input: AssignmentInput
 ): Promise<void> {
+  if ('orderItem' in tx && typeof tx.orderItem?.findUnique === 'function') {
+    const orderItem = await tx.orderItem.findUnique({
+      where: { id: input.orderItemId },
+    });
+    if (!orderItem || orderItem.orderId !== input.orderId || orderItem.productId !== input.productId) {
+      throw new Error(
+        `OrderItem '${input.orderItemId}' does not belong to order '${input.orderId}' and product '${input.productId}'`
+      );
+    }
+  }
+
   for (const unitId of input.unitIds) {
     const unit = await tx.serializedUnit.findUnique({
       where: { id: unitId },
@@ -130,9 +156,9 @@ export async function assignSerializedUnits(
       );
     }
 
-    if (input.variantId && unit.variantId && unit.variantId !== input.variantId) {
+    if ((input.variantId ?? null) !== (unit.variantId ?? null)) {
       throw new Error(
-        `Serialized unit variant mismatch: expected ${input.variantId}, got ${unit.variantId}`
+        `Serialized unit variant mismatch: expected ${input.variantId ?? 'null'}, got ${unit.variantId ?? 'null'}`
       );
     }
 
@@ -155,6 +181,10 @@ export async function assignSerializedUnits(
   }
 }
 
+/**
+ * Kiểm tra các thiết bị chính (LAPTOP/PHONE hoặc biến thể bật `serializationRequired`) trong đơn
+ * đã được gán đủ Serial/IMEI trước khi giao hàng chưa.
+ */
 export async function assertOrderSerializationReady(
   tx: any,
   orderId: string,
@@ -247,6 +277,9 @@ export async function assertOrderSerializationReady(
   };
 }
 
+/**
+ * Chuyển các `SerializedUnit` đã gán của đơn hàng từ `ASSIGNED` sang `SOLD` khi xuất kho giao vận.
+ */
 export async function markOrderUnitsSold(tx: any, orderId: string): Promise<number> {
   const result = await tx.serializedUnit.updateMany({
     where: {

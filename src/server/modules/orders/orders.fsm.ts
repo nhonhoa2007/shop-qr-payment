@@ -38,6 +38,15 @@ export function isPaymentStatus(value: unknown): value is PaymentStatus {
  *    - Không được chuyển đơn sang `SHIPPING` hoặc `COMPLETED` nếu `effectivePaymentStatus !== 'PAID'`.
  *      (Đảm bảo nguyên tắc không bao giờ giao hàng hoặc đóng đơn cho đơn chưa trả tiền).
  */
+const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+  PENDING: ['PENDING', 'CONFIRMED', 'PROCESSING', 'CANCELLED'],
+  CONFIRMED: ['CONFIRMED', 'PROCESSING', 'SHIPPING', 'CANCELLED'],
+  PROCESSING: ['PROCESSING', 'SHIPPING', 'COMPLETED', 'CANCELLED'],
+  SHIPPING: ['SHIPPING', 'COMPLETED', 'CANCELLED'],
+  COMPLETED: ['COMPLETED'],
+  CANCELLED: ['CANCELLED'],
+};
+
 export function validateOrderTransition(params: {
   currentStatus: OrderStatus;
   currentPaymentStatus: PaymentStatus;
@@ -63,6 +72,10 @@ export function validateOrderTransition(params: {
 
   if (nextStatus === 'SHIPPING' && effectivePaymentStatus !== 'PAID') {
     return 'Chỉ có thể giao đơn hàng đã thanh toán';
+  }
+
+  if (nextStatus && !ALLOWED_ORDER_TRANSITIONS[currentStatus]?.includes(nextStatus)) {
+    return `Không thể chuyển trạng thái đơn hàng từ ${currentStatus} sang ${nextStatus}`;
   }
 
   return null;

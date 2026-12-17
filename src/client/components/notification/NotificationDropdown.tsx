@@ -9,7 +9,7 @@ import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import type { Notification } from '@shared/types';
 
 export function NotificationDropdown({ onClose }: { onClose: () => void }) {
-  const { notifications: realtimeNotifications } = useNotificationStore();
+  const { notifications: realtimeNotifications, markAllRead } = useNotificationStore();
   const [dbNotifications, setDbNotifications] = useState<Notification[]>([]);
   const [fetchError, setFetchError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -83,6 +83,7 @@ export function NotificationDropdown({ onClose }: { onClose: () => void }) {
       setDbNotifications((prev) =>
         prev.map((n) => ({ ...n, isRead: true }))
       );
+      markAllRead();
     } catch (err) {
       console.error('Failed to mark all as read:', err);
       toast.error('Không thể đánh dấu tất cả đã đọc. Vui lòng thử lại.');

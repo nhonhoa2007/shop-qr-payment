@@ -27,20 +27,24 @@ const ACCESSORY_NAMES: Record<string, RegExp> = {
   'ban phim': /\b(ban phim|keyboards?)\b/,
 };
 const MONEY = /(\d+(?:[.,]\d+)?)\s*(trieu|tr|million|nghin|ngan|k|vnd|dong|d)(?![a-z])/g;
-const STOP = new Set('tim kiem cho toi minh ban shop cua hang co nhung cac san pham nao gi hay giup xem muon mua mot chiec may voi va hoac la duoc khong nay hien dang ban nhe gia tam khoang tu den toi da duoi tren hon re nhat dat con het hang san hoc lap trinh van phong game gaming can dung de'.split(' '));
+const STOP = new Set('tim kiem cho toi minh ban shop cua hang co nhung cac san pham nao gi hay giup xem muon mua mot chiec cai con may voi va hoac la duoc khong nay hien dang nhe nha a oi ui ve gia tam khoang tu den toi da duoi tren hon re nhat dat con het hang san hoc lap trinh van phong game gaming can dung de phuc vu cntt budget ngan sach sinh vien lam viec choi thiet ke do hoa nhu cau tu van phu hop tot mong nhe pin trau man hinh dep loai dong mau them bao nhieu the sao'.split(' '));
 
 function money(value: string, unit: string): string {
-  const amount = Number(value.replace(',', '.')) * (['trieu', 'tr', 'million'].includes(unit) ? 1_000_000 : ['nghin', 'ngan', 'k'].includes(unit) ? 1000 : 1);
+  const amount = Math.round(
+    Number(value.replace(',', '.')) *
+      (['trieu', 'tr', 'million'].includes(unit) ? 1_000_000 : ['nghin', 'ngan', 'k'].includes(unit) ? 1000 : 1)
+  );
   if (!Number.isSafeInteger(amount) || amount < 0) throw new Error('Mức giá không hợp lệ');
   return String(amount);
 }
 export function parseCommerceQuery(text: string, previous?: AssistantSearchQuery): AssistantSearchQuery {
   if (text.length > 2000) throw new Error('Câu hỏi quá dài (tối đa 2000 ký tự)');
   let normalized = normalizeVietnamese(text);
-  const refining = /\b(re hon|dat hon|con hang|ram|ssd|duoi|tren|tu)\b/.test(normalized) && !/\b(laptop|dien thoai|tai nghe|sac|cap|chuot|ban phim)\b/.test(normalized);
+  const broadening = /\b(san pham|mat hang|hang nao|mon nao|do nao|tat ca)\b/.test(normalized);
+  const refining = !broadening && /\b(re hon|dat hon|con hang|ram|ssd|duoi|tren|tu)\b/.test(normalized) && !/\b(laptop|dien thoai|smartphone|phone|iphone|tai nghe|sac|cap|chuot|ban phim|phu kien)\b/.test(normalized);
   const query: AssistantSearchQuery = refining && previous ? { ...previous, terms: [...previous.terms], specs: { ...previous.specs } } : { terms: [], specs: {} };
   const categoryPatterns: Array<[RegExp, AssistantSearchQuery['kind'], string?]> = [
-    [/\b(laptop|may tinh xach tay|notebook|macbook)\b/, 'LAPTOP'],
+    [/\b(laptop|may tinh xach tay|may tinh(?!\s+bang)|notebook|macbook)\b/, 'LAPTOP'],
     [/\b(dien thoai|smartphone|phone|iphone)\b/, 'PHONE'],
     [/\b(tai nghe|headphones?|earbuds?)\b/, 'ACCESSORY', 'tai nghe'],
     [/\b(sac|charger)\b/, 'ACCESSORY', 'sac'], [/\b(cap|cable)\b/, 'ACCESSORY', 'cap'],
@@ -60,13 +64,35 @@ export function parseCommerceQuery(text: string, previous?: AssistantSearchQuery
     query.specs[code] = String(Number(amount) * (unit === 'tb' ? 1024 : 1)); return ' ';
   });
   const prices = [...normalized.matchAll(MONEY)];
+  let updatedMinPrice = false;
+  let updatedMaxPrice = false;
   for (let i = 0; i < prices.length; i++) {
     const match = prices[i]; const amount = money(match[1], match[2]);
     const prefix = normalized.slice(Math.max(0, match.index! - 20), match.index).trim();
-    if (/\b(duoi|re hon|nho hon)$/.test(prefix)) query.maxPrice = String(Math.max(0, Number(amount) - 1));
-    else if (/\b(tren|dat hon|lon hon)$/.test(prefix)) query.minPrice = String(Number(amount) + 1);
-    else if (/\b(tu|it nhat)$/.test(prefix)) query.minPrice = amount;
-    else query.maxPrice = amount;
+    if (/\b(duoi|re hon|nho hon)$/.test(prefix)) {
+      query.maxPrice = String(Math.max(0, Number(amount) - 1));
+      updatedMaxPrice = true;
+    } else if (/\b(tren|dat hon|lon hon)$/.test(prefix)) {
+      query.minPrice = String(Number(amount) + 1);
+      updatedMinPrice = true;
+    } else if (/\b(tu|it nhat)$/.test(prefix)) {
+      query.minPrice = amount;
+      updatedMinPrice = true;
+    } else {
+      query.maxPrice = amount;
+      updatedMaxPrice = true;
+    }
+  }
+  if (query.minPrice !== undefined && query.maxPrice !== undefined && Number(query.minPrice) > Number(query.maxPrice)) {
+    if (updatedMaxPrice && !updatedMinPrice) {
+      delete query.minPrice;
+    } else if (updatedMinPrice && !updatedMaxPrice) {
+      delete query.maxPrice;
+    } else {
+      const swap = query.minPrice;
+      query.minPrice = query.maxPrice;
+      query.maxPrice = swap;
+    }
   }
   normalized = normalized.replace(MONEY, ' ');
   if (/\bcon hang\b/.test(normalized)) query.inStock = true;

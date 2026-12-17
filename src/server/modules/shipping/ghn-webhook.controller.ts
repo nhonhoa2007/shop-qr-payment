@@ -87,6 +87,9 @@ export async function POST(req: Request) {
       });
       if (updated.count !== 1) return false;
       if (mapping.shipmentStatus === 'DELIVERED') {
+        if (!['SHIPPING', 'COMPLETED'].includes(fresh.order.status)) {
+          await consumeShippedStock(tx, fresh.order.items, `ghn:${fresh.orderId}:ship`);
+        }
         await tx.order.updateMany({
           where: { id: fresh.orderId, status: { notIn: ['CANCELLED', 'COMPLETED'] } },
           data: { status: 'COMPLETED', completedAt: new Date() },
@@ -99,16 +102,21 @@ export async function POST(req: Request) {
             await quarantineReturnedStock(tx, fresh.order.items, `ghn:${fresh.orderId}:return`);
           }
         } else {
+          const alreadyShipped = ['SHIPPING', 'COMPLETED'].includes(fresh.order.status);
           const cancelled = await tx.order.updateMany({ where: { id: fresh.orderId, status: { not: 'CANCELLED' }, paymentStatus: fresh.order.paymentStatus }, data: { status: 'CANCELLED' } });
           if (cancelled.count !== 1) throw new Error('Trạng thái thanh toán đã đổi; cần xử lý lại webhook');
-          if (cancelled.count === 1) {
+          if (alreadyShipped) {
+            if (mapping.shipmentStatus === 'RETURNED') {
+              await quarantineReturnedStock(tx, fresh.order.items, `ghn:${fresh.orderId}:return`);
+            }
+          } else {
             await releaseOrderStock(tx, fresh.order.items, `ghn:${fresh.orderId}:release`);
-            if (fresh.order.couponId) {
-              await tx.coupon.update({ where: { id: fresh.order.couponId }, data: { usedCount: { decrement: 1 } } });
-              await tx.order.update({ where: { id: fresh.orderId }, data: { couponUsageClaimedAt: null } });
-              if (fresh.order.userId && 'couponUsage' in tx && typeof (tx as any).couponUsage?.deleteMany === 'function') {
-                await (tx as any).couponUsage.deleteMany({ where: { couponId: fresh.order.couponId, orderId: fresh.orderId, userId: fresh.order.userId } });
-              }
+          }
+          if (fresh.order.couponId) {
+            await tx.coupon.update({ where: { id: fresh.order.couponId }, data: { usedCount: { decrement: 1 } } });
+            await tx.order.update({ where: { id: fresh.orderId }, data: { couponUsageClaimedAt: null } });
+            if (fresh.order.userId && 'couponUsage' in tx && typeof (tx as any).couponUsage?.deleteMany === 'function') {
+              await (tx as any).couponUsage.deleteMany({ where: { couponId: fresh.order.couponId, orderId: fresh.orderId, userId: fresh.order.userId } });
             }
           }
         }

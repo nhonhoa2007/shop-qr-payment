@@ -51,7 +51,7 @@ export interface UpdateUserResult {
   success: boolean;
   error?: string;
   statusCode?: number;
-  user?: Omit<AdminUserRecord, 'createdAt' | 'updatedAt'> & {
+  user?: Omit<AdminUserRecord, 'createdAt' | 'updatedAt' | 'passwordHash'> & {
     createdAt: string;
     updatedAt: string;
     permissions?: StaffPermission[];
@@ -208,10 +208,12 @@ export async function updateUserRbac(
     updatedPermissions = [];
   }
 
+  const { passwordHash: _passwordHash, ...safeUpdated } = updated;
+
   return {
     success: true,
     user: {
-      ...updated,
+      ...safeUpdated,
       permissions: updatedPermissions,
       createdAt:
         updated.createdAt instanceof Date

@@ -36,6 +36,14 @@ export async function getOrCreateWallet(
   tx: TransactionClient,
   userId: string
 ) {
+  if ('userWallet' in tx && typeof tx.userWallet.upsert === 'function') {
+    return await tx.userWallet.upsert({
+      where: { userId },
+      create: { userId, balance: 0 },
+      update: {},
+    });
+  }
+
   const existing = await tx.userWallet.findUnique({
     where: { userId },
   });
@@ -78,6 +86,10 @@ export async function refundOrderToWallet(
   orderId: string,
   reason?: string
 ): Promise<WalletOperationResult> {
+  if ('$queryRaw' in tx && typeof (tx as any).$queryRaw === 'function') {
+    await (tx as any).$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
+  }
+
   const order = await tx.order.findUnique({
     where: { id: orderId },
     include: { items: true },
@@ -126,31 +138,38 @@ export async function refundOrderToWallet(
     }
   }
 
+  if ('paymentRequest' in tx && typeof (tx as any).paymentRequest?.updateMany === 'function') {
+    await (tx as any).paymentRequest.updateMany({
+      where: { orderId: order.id, status: 'PENDING' },
+      data: { status: 'EXPIRED' },
+    });
+  }
+
+  let alreadyRefunded = BigInt(0);
+  if ('refundCase' in tx && typeof (tx as any).refundCase?.findMany === 'function') {
+    const existingRefunds = await (tx as any).refundCase.findMany({
+      where: { orderId: order.id, status: 'COMPLETED' },
+    });
+    alreadyRefunded = existingRefunds.reduce(
+      (sum: bigint, r: any) => sum + BigInt(r.amount),
+      BigInt(0)
+    );
+  }
+
+  let remainderToRefund: any = order.totalAmount;
+  if (alreadyRefunded > BigInt(0)) {
+    const remainingBigInt =
+      BigInt(order.totalAmount) > alreadyRefunded
+        ? BigInt(order.totalAmount) - alreadyRefunded
+        : BigInt(0);
+    remainderToRefund =
+      typeof order.totalAmount === 'number'
+        ? Number(remainingBigInt)
+        : remainingBigInt;
+  }
+
   // Nếu là tài khoản thành viên có userId -> Hoàn vào ví (chỉ hoàn phần còn lại nếu đã có partial refund trước đó)
   if (order.userId) {
-    let alreadyRefunded = BigInt(0);
-    if ('refundCase' in tx && typeof (tx as any).refundCase?.findMany === 'function') {
-      const existingRefunds = await (tx as any).refundCase.findMany({
-        where: { orderId: order.id, status: 'COMPLETED' },
-      });
-      alreadyRefunded = existingRefunds.reduce(
-        (sum: bigint, r: any) => sum + BigInt(r.amount),
-        BigInt(0)
-      );
-    }
-
-    let remainderToRefund: any = order.totalAmount;
-    if (alreadyRefunded > BigInt(0)) {
-      const remainingBigInt =
-        BigInt(order.totalAmount) > alreadyRefunded
-          ? BigInt(order.totalAmount) - alreadyRefunded
-          : BigInt(0);
-      remainderToRefund =
-        typeof order.totalAmount === 'number'
-          ? Number(remainingBigInt)
-          : remainingBigInt;
-    }
-
     const wallet = await getOrCreateWallet(tx, order.userId);
 
     let updatedWallet = wallet;
@@ -184,12 +203,12 @@ export async function refundOrderToWallet(
   // Khách vãng lai (không có tài khoản đăng nhập)
   await tx.refundCase.upsert({
     where: { sourceKey: `order:${order.id}` },
-    create: { sourceKey: `order:${order.id}`, orderId: order.id, amount: BigInt(order.totalAmount), reason: reason || 'Đơn đã thanh toán bị hủy; cần hoàn tiền cho khách vãng lai' },
+    create: { sourceKey: `order:${order.id}`, orderId: order.id, amount: BigInt(remainderToRefund), reason: reason || 'Đơn đã thanh toán bị hủy; cần hoàn tiền cho khách vãng lai' },
     update: {},
   });
   return {
     success: true,
-    refundedAmount: serializeMoneyVnd(BigInt(order.totalAmount)),
+    refundedAmount: serializeMoneyVnd(BigInt(remainderToRefund)),
     isGuest: true,
   };
 }
@@ -278,6 +297,13 @@ export async function payOrderWithWallet(
     };
   }
 
+  if ('paymentRequest' in tx && typeof (tx as any).paymentRequest?.updateMany === 'function') {
+    await (tx as any).paymentRequest.updateMany({
+      where: { orderId: order.id, status: 'PENDING' },
+      data: { status: 'COMPLETED', completedAt: currentTime },
+    });
+  }
+
   // 2. Trừ số dư ví nguyên tử (nếu thất bại vì số dư thay đổi giữa lúc check và decrement, throw để rollback order claim)
   const updateResult = await tx.userWallet.updateMany({
     where: {
@@ -344,7 +370,16 @@ export async function payOrderWithWallet(
     }
   );
 
-  const remainingBalance = BigInt(wallet.balance) - orderAmountBigInt;
+  const refreshedWallet =
+    '$queryRaw' in tx &&
+    typeof (tx as any).$queryRaw === 'function' &&
+    typeof tx.userWallet.findUnique === 'function'
+      ? await tx.userWallet.findUnique({ where: { id: wallet.id } })
+      : null;
+  const remainingBalance =
+    refreshedWallet && refreshedWallet.balance !== undefined
+      ? BigInt(refreshedWallet.balance)
+      : BigInt(wallet.balance) - orderAmountBigInt;
   return {
     success: true,
     paidAmount: serializeMoneyVnd(orderAmountBigInt),

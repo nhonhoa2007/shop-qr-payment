@@ -67,10 +67,13 @@ export async function HandleCreateWalletTopup(req: Request) {
       );
     }
 
-    const idempotencyToken =
+    const rawIdempotencyToken =
       req.headers.get('x-idempotency-key') ||
       req.headers.get('idempotency-key') ||
-      (typeof body.idempotencyToken === 'string' ? body.idempotencyToken : undefined);
+      (typeof body.idempotencyToken === 'string' ? body.idempotencyToken.trim() : undefined);
+    const idempotencyToken = rawIdempotencyToken
+      ? `${session.user.id}:${rawIdempotencyToken}`
+      : undefined;
 
     const result = await createWalletTopupPaymentLink({
       userId: session.user.id,
@@ -90,6 +93,9 @@ export async function HandleCreateWalletTopup(req: Request) {
       data: result.data,
     });
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Idempotency key')) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error('[Wallet Topup Controller] Lỗi tạo phiên nạp tiền:', error);
     return NextResponse.json(
       { error: 'Lỗi máy chủ trong quá trình khởi tạo phiên nạp tiền ví' },
@@ -154,7 +160,10 @@ export async function HandleSimulateWalletTopup(req: Request) {
 
     return NextResponse.json({
       success: true,
-      newBalance: result.newBalance,
+      newBalance:
+        typeof result.newBalance === 'bigint'
+          ? result.newBalance.toString()
+          : result.newBalance,
       topupCode: result.topupCode,
     });
   } catch (error) {

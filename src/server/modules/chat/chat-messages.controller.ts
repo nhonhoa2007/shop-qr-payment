@@ -11,8 +11,27 @@ export async function POST(req: Request) {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { roomId, content, type = 'TEXT' } = await req.json();
-    if (!roomId || !content) return NextResponse.json({ error: 'Missing data' }, { status: 400 });
+    type AllowedChatMessageType = 'TEXT' | 'IMAGE';
+    const ALLOWED_MESSAGE_TYPES = new Set<AllowedChatMessageType>(['TEXT', 'IMAGE']);
+    const body = (await req.json()) as {
+      roomId?: unknown;
+      content?: unknown;
+      type?: unknown;
+    };
+    const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+    const content = typeof body.content === 'string' ? body.content.trim() : '';
+    const rawType = body.type === undefined ? 'TEXT' : body.type;
+
+    if (!roomId || !content) {
+      return NextResponse.json({ error: 'Missing data' }, { status: 400 });
+    }
+    if (content.length > 2000) {
+      return NextResponse.json({ error: 'Message too long (max 2000 characters)' }, { status: 400 });
+    }
+    if (typeof rawType !== 'string' || !ALLOWED_MESSAGE_TYPES.has(rawType as AllowedChatMessageType)) {
+      return NextResponse.json({ error: 'Invalid message type' }, { status: 400 });
+    }
+    const type = rawType as AllowedChatMessageType;
 
     const room = await (prisma as any).chatRoom.findUnique({
       where: { id: roomId },

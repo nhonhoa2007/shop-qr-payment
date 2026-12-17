@@ -2,7 +2,10 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Image from 'next/image';
-import { pusherClient } from '@client/infrastructure/pusher-client';
+import {
+  subscribePusherChannel,
+  unsubscribePusherChannel,
+} from '@client/infrastructure/pusher-client';
 import { formatVND, formatCountdown } from '@shared/utils';
 import { PAYMENT_EXPIRY_GRACE_MS } from '@shared/constants';
 import { toast } from 'sonner';
@@ -59,6 +62,10 @@ export function WalletTopupModal({
   const [timeLeft, setTimeLeft] = useState<number>(0);
   const [awaitingSettlement, setAwaitingSettlement] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const onTopupSuccessRef = useRef(onTopupSuccess);
+  useEffect(() => {
+    onTopupSuccessRef.current = onTopupSuccess;
+  }, [onTopupSuccess]);
   const [successInfo, setSuccessInfo] = useState<{
     newBalance: number | string | bigint;
     amount: number | string | bigint;
@@ -128,7 +135,8 @@ export function WalletTopupModal({
   useEffect(() => {
     if (!userId || step !== 'QR_PAYMENT' || !topupData) return;
 
-    const channel = pusherClient.subscribe(`private-user-${userId}`);
+    const channelName = `private-user-${userId}`;
+    const channel = subscribePusherChannel(channelName);
 
     const handleWalletUpdated = (data: {
       balance: number | string;
@@ -142,7 +150,7 @@ export function WalletTopupModal({
           topupCode: topupData.topupCode,
         });
         setStep('SUCCESS');
-        onTopupSuccess?.(data.balance);
+        onTopupSuccessRef.current?.(data.balance);
         toast.success('Nạp tiền vào ví thành công!');
       }
     };
@@ -163,7 +171,7 @@ export function WalletTopupModal({
               topupCode: topupData.topupCode,
             });
             setStep('SUCCESS');
-            if (newBal !== undefined) onTopupSuccess?.(newBal);
+            if (newBal !== undefined) onTopupSuccessRef.current?.(newBal);
             toast.success('Nạp tiền vào ví thành công!');
           })
           .catch(() => {
@@ -201,7 +209,7 @@ export function WalletTopupModal({
             topupCode: topupData.topupCode,
           });
           setStep('SUCCESS');
-          onTopupSuccess?.(newBalance);
+          onTopupSuccessRef.current?.(newBalance);
           toast.success('Nạp tiền vào ví thành công!');
         }
       } catch {
@@ -212,10 +220,10 @@ export function WalletTopupModal({
     return () => {
       channel.unbind('wallet-updated', handleWalletUpdated);
       channel.unbind('payment-success', handlePaymentSuccess);
-      pusherClient.unsubscribe(`private-user-${userId}`);
+      unsubscribePusherChannel(channelName);
       clearInterval(pollInterval);
     };
-  }, [userId, step, topupData, onTopupSuccess]);
+  }, [userId, step, topupData]);
 
   // Xử lý chọn mốc nạp nhanh
   const handleSelectPreset = (value: number) => {

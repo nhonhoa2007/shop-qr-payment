@@ -4,6 +4,7 @@ import { authOptions } from '@server/modules/auth/auth-options';
 import { prisma } from '@server/database/prisma';
 import { validateReviewModeration } from './review.service.ts';
 import { resolveOperatorAccess } from '@server/modules/admin/guards';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 
 export const dynamic = 'force-dynamic';
 
@@ -57,7 +58,7 @@ export async function GET(req: Request) {
       orderBy: { createdAt: 'desc' },
     });
 
-    return NextResponse.json({ reviews });
+    return NextResponse.json(serializeBigIntJson({ reviews }));
   } catch (error: unknown) {
     console.error('Fetch admin reviews error:', error);
     return NextResponse.json({ error: 'Lỗi tải danh sách đánh giá' }, { status: 500 });
@@ -96,7 +97,7 @@ export async function PATCH(req: Request) {
       },
     });
 
-    return NextResponse.json({ success: true, review: updated });
+    return NextResponse.json(serializeBigIntJson({ success: true, review: updated }));
   } catch (error: unknown) {
     console.error('Update review error:', error);
     return NextResponse.json({ error: 'Lỗi cập nhật đánh giá' }, { status: 500 });

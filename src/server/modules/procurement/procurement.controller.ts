@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@server/modules/auth/auth-options';
 import { prisma } from '@server/database/prisma';
 import { resolveOperatorAccess } from '@server/modules/admin/guards';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 import {
   createPurchaseOrder,
   receivePurchaseOrderItems,
@@ -83,7 +84,7 @@ export async function getPurchaseOrdersHandler() {
     })),
   }));
 
-  return NextResponse.json({ purchaseOrders: serialized });
+  return NextResponse.json(serializeBigIntJson({ purchaseOrders: serialized }));
 }
 
 export async function createPurchaseOrderHandler(req: Request) {
@@ -144,7 +145,7 @@ export async function getPurchaseOrderDetailHandler(
     })),
   };
 
-  return NextResponse.json({ purchaseOrder: serialized });
+  return NextResponse.json(serializeBigIntJson({ purchaseOrder: serialized }));
 }
 
 export async function updatePurchaseOrderStatusHandler(

@@ -1,4 +1,4 @@
-import PusherClient from 'pusher-js';
+import PusherClient, { type Channel } from 'pusher-js';
 
 export const pusherClient = new PusherClient(
   process.env.NEXT_PUBLIC_PUSHER_KEY || '',
@@ -7,3 +7,21 @@ export const pusherClient = new PusherClient(
     authEndpoint: '/api/pusher/auth',
   }
 );
+
+const channelSubscriberCounts = new Map<string, number>();
+
+export function subscribePusherChannel(channelName: string): Channel {
+  const count = channelSubscriberCounts.get(channelName) ?? 0;
+  channelSubscriberCounts.set(channelName, count + 1);
+  return pusherClient.subscribe(channelName);
+}
+
+export function unsubscribePusherChannel(channelName: string): void {
+  const count = channelSubscriberCounts.get(channelName) ?? 0;
+  if (count <= 1) {
+    channelSubscriberCounts.delete(channelName);
+    pusherClient.unsubscribe(channelName);
+    return;
+  }
+  channelSubscriberCounts.set(channelName, count - 1);
+}

@@ -51,6 +51,7 @@ export function DraggablePetWidget() {
     if (finishTimerRef.current) clearTimeout(finishTimerRef.current);
   }, []);
 
+  const isPointerDownRef = useRef(false);
   const isDraggingRef = useRef(false);
   const startPointerRef = useRef<Coordinates>({ x: 0, y: 0 });
   const startPosRef = useRef<Coordinates>({ x: 0, y: 0 });
@@ -116,6 +117,7 @@ export function DraggablePetWidget() {
 
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     if (e.button !== 0) return; // Primary button only
+    isPointerDownRef.current = true;
     isDraggingRef.current = false;
     startPointerRef.current = { x: e.clientX, y: e.clientY };
     startPosRef.current = position || { x: 0, y: 0 };
@@ -123,7 +125,7 @@ export function DraggablePetWidget() {
   }, [position]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    if (!startPosRef.current) return;
+    if (!isPointerDownRef.current) return;
     const currentPointer = { x: e.clientX, y: e.clientY };
 
     if (!isDraggingRef.current) {
@@ -150,6 +152,8 @@ export function DraggablePetWidget() {
   }, []);
 
   const handlePointerUp = useCallback((e: React.PointerEvent) => {
+    if (!isPointerDownRef.current) return;
+    isPointerDownRef.current = false;
     try {
       (e.target as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {
@@ -168,6 +172,16 @@ export function DraggablePetWidget() {
     }
     isDraggingRef.current = false;
   }, [position]);
+
+  const handlePointerCancel = useCallback((e: React.PointerEvent) => {
+    isPointerDownRef.current = false;
+    isDraggingRef.current = false;
+    try {
+      (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Hide on admin routes
   if (pathname?.startsWith('/admin')) {
@@ -230,6 +244,7 @@ export function DraggablePetWidget() {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
           role="button"
           tabIndex={0}
           aria-label="Trợ lý AI Clawd Chef"

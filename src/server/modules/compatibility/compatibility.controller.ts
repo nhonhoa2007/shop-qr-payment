@@ -7,6 +7,7 @@
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@server/modules/auth/auth-options';
+import { requireActiveOperatorPermission } from '@server/modules/admin/active-operator.guard';
 import { prisma as globalPrisma } from '@server/database/prisma';
 import {
   checkCompatibility,
@@ -192,9 +193,9 @@ export async function GET_ACCESSORIES(req: Request) {
 }
 
 export async function GET_ADMIN_RULES(req: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user || (session.user.role !== 'ADMIN' && session.user.role !== 'STAFF')) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const guard = await requireActiveOperatorPermission('knowledge');
+  if (!guard.authorized) {
+    return guard.response;
   }
 
   const { searchParams } = new URL(req.url);
@@ -206,9 +207,9 @@ export async function GET_ADMIN_RULES(req: Request) {
 }
 
 export async function POST_ADMIN_RULES(req: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const guard = await requireActiveOperatorPermission('knowledge');
+  if (!guard.authorized) {
+    return guard.response;
   }
 
   let body: any;
@@ -218,7 +219,7 @@ export async function POST_ADMIN_RULES(req: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  const res = await handleDraftRule(body, session.user.id);
+  const res = await handleDraftRule(body, guard.user.id);
   return NextResponse.json(res.data || { error: res.error }, { status: res.status });
 }
 

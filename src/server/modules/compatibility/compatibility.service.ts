@@ -25,6 +25,11 @@ const COMPAT_CACHE_TTL_SECONDS = 3600; // 1 hour
 async function assertDraftPermission(actorId: string, db: any): Promise<void> {
   const user = await db.user.findUnique({
     where: { id: actorId },
+    include: {
+      staffPermissions: {
+        select: { permission: true },
+      },
+    },
   });
 
   if (!user) {
@@ -34,10 +39,13 @@ async function assertDraftPermission(actorId: string, db: any): Promise<void> {
   if (user.role === 'ADMIN') return;
 
   if (user.role === 'STAFF') {
-    // Check permission list attached to user or in staffPermission table
-    const perms = user.permissions || [];
+    // Check permission list attached to user or loaded from StaffPermission relation
+    const perms = [
+      ...(Array.isArray(user.permissions) ? user.permissions : []),
+      ...(Array.isArray(user.staffPermissions) ? user.staffPermissions : []),
+    ];
     const hasKnowledge = perms.some(
-      (p: any) => p === 'knowledge' || p.permission === 'knowledge'
+      (p: any) => p === 'knowledge' || p?.permission === 'knowledge'
     );
     if (hasKnowledge) return;
   }

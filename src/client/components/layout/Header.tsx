@@ -28,7 +28,7 @@ import {
 export function Header() {
   const pathname = usePathname();
   const { data: session } = useSession();
-  const getTotalItems = useCartStore((s) => s.getTotalItems);
+  const rawCartCount = useCartStore((s) => s.items.reduce((sum, item) => sum + item.quantity, 0));
   const rawWishlistCount = useWishlistStore((s) => s.wishlistIds.length);
   const hydrated = useHydrated();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -36,7 +36,7 @@ export function Header() {
   const router = useRouter();
   useNotifications(session?.user?.id);
 
-  const cartCount = hydrated ? getTotalItems() : 0;
+  const cartCount = hydrated ? rawCartCount : 0;
   const wishlistCount = hydrated ? rawWishlistCount : 0;
 
   const handleSearch = (e: React.FormEvent) => {

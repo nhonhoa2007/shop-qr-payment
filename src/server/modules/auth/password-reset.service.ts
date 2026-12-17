@@ -61,6 +61,18 @@ export interface OtpPrismaDelegate {
       attempts?: { increment: number };
     };
   }): Promise<OtpCodeRecord>;
+
+  updateMany?(args: {
+    where: {
+      id: string;
+      used?: boolean;
+      attempts?: { lt: number };
+    };
+    data: {
+      used?: boolean;
+      attempts?: { increment: number };
+    };
+  }): Promise<{ count: number }>;
 }
 
 export interface UserResetDbRecord {
@@ -239,6 +251,35 @@ export async function verifyOtpCore({
 
   if (!otpRecord || otpRecord.attempts >= MAX_OTP_ATTEMPTS) {
     return false;
+  }
+
+  if (typeof prismaOtp.updateMany === 'function') {
+    // Atomically claim an attempt before expensive Argon2id verification to prevent TOCTOU races.
+    const claimedAttempt = await prismaOtp.updateMany({
+      where: {
+        id: otpRecord.id,
+        used: false,
+        attempts: { lt: MAX_OTP_ATTEMPTS },
+      },
+      data: { attempts: { increment: 1 } },
+    });
+    if (claimedAttempt.count !== 1) {
+      return false;
+    }
+
+    const isValid = await verifyOtp(inputOtp, otpRecord.code);
+    if (!isValid) {
+      return false;
+    }
+
+    const markedUsed = await prismaOtp.updateMany({
+      where: {
+        id: otpRecord.id,
+        used: false,
+      },
+      data: { used: true },
+    });
+    return markedUsed.count === 1;
   }
 
   const isValid = await verifyOtp(inputOtp, otpRecord.code);

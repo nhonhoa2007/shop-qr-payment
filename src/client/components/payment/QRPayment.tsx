@@ -3,7 +3,10 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { pusherClient } from '@client/infrastructure/pusher-client';
+import {
+  subscribePusherChannel,
+  unsubscribePusherChannel,
+} from '@client/infrastructure/pusher-client';
 import { formatVND, formatCountdown } from '@shared/utils';
 import { PAYMENT_EXPIRY_GRACE_MS } from '@shared/constants';
 import { AlertTriangle, CheckCircle, Clock } from 'lucide-react';
@@ -53,8 +56,9 @@ export function QRPayment({
 
   useEffect(() => {
     if (!userId || paymentStatus === 'paid' || paymentStatus === 'expired') return;
-    const channel = pusherClient.subscribe(`private-user-${userId}`);
-    channel.bind('payment-success', (data: { orderId?: string; orderCode?: string }) => {
+    const channelName = `private-user-${userId}`;
+    const channel = subscribePusherChannel(channelName);
+    const handlePaymentSuccess = (data: { orderId?: string; orderCode?: string }) => {
       if (
         data.orderId === orderCode ||
         data.orderId === orderId ||
@@ -62,9 +66,11 @@ export function QRPayment({
       ) {
         setPaymentStatus('paid');
       }
-    });
+    };
+    channel.bind('payment-success', handlePaymentSuccess);
     return () => {
-      pusherClient.unsubscribe(`private-user-${userId}`);
+      channel.unbind('payment-success', handlePaymentSuccess);
+      unsubscribePusherChannel(channelName);
     };
   }, [userId, orderCode, orderId, paymentStatus]);
 
@@ -169,7 +175,7 @@ export function QRPayment({
         </div>
       )}
 
-      {isBankConfigured ? (
+      {isBankConfigured && Boolean(qrUrl) ? (
         <div className="flex justify-center mb-6">
           <div className="p-3 bg-canvas-mist rounded-[20px]">
             <Image

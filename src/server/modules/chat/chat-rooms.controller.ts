@@ -8,13 +8,34 @@ export async function GET() {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+    const currentUser = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: {
+        role: true,
+        isBlocked: true,
+        staffPermissions: { select: { permission: true } },
+      },
+    });
+    if (!currentUser || currentUser.isBlocked) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const canStaffChat =
+      currentUser.role === 'ADMIN' ||
+      (currentUser.role === 'STAFF' &&
+        currentUser.staffPermissions.some((p) => p.permission === 'chat'));
+
     const hasParticipants = 'chatRoomParticipant' in prisma;
     const rooms = await (prisma as any).chatRoom.findMany({
       where: {
         OR: [
           { customerId: session.user.id },
-          { assignedStaffId: session.user.id },
-          ...(hasParticipants ? [{ participants: { some: { userId: session.user.id } } }] : []),
+          ...(canStaffChat
+            ? [
+                { assignedStaffId: session.user.id },
+                ...(hasParticipants ? [{ participants: { some: { userId: session.user.id } } }] : []),
+              ]
+            : []),
         ],
       },
       include: {

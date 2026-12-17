@@ -29,7 +29,7 @@ export function jobDto(row: { id: string; action: string; entityId: string; afte
     attemptCount: doc?.attemptCount ?? 0, createdAt: row.createdAt.toISOString(),
     nextAttemptAt: doc?.nextAttemptAt ?? null, expiresAt: doc?.expiresAt ?? null,
     leaseExpiresAt: doc?.leaseExpiresAt ?? null, retryable,
-    failureCategory:category,failureHint:category?failureHints[category.split('_')[0]]??'Cần kiểm tra công việc trước khi thử lại.':null,
+    failureCategory:category,failureHint:category?(failureHints[category]??failureHints[category.split('_')[0]]??'Cần kiểm tra công việc trước khi thử lại.'):null,
     firstAttemptAt:doc?.firstAttemptAt??null,lastAttemptAt:doc?.lastAttemptAt??null,
     completedAt:doc&&'completedAt' in doc?doc.completedAt:doc&&'sentAt' in doc?doc.sentAt:null,
     relatedOrderCode:orderCode,

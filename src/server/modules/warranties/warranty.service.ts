@@ -38,12 +38,19 @@ function mapClaimToDto(claim: any): WarrantyClaimDto {
   };
 }
 
+/**
+ * Sinh mã hồ sơ bảo hành theo định dạng `BH<6-digit-timestamp><4-char-random>`.
+ */
 export function generateWarrantyClaimNumber(): string {
   const timestamp = Date.now().toString().slice(-6);
   const random = Math.random().toString(36).substring(2, 6).toUpperCase();
   return `BH${timestamp}${random}`;
 }
 
+/**
+ * Tạo hồ sơ bảo hành (`WarrantyClaim`) mới cho sản phẩm/Serial thuộc đơn hàng đã `COMPLETED`.
+ * Kiểm tra quyền sở hữu đơn, thời hạn bảo hành từ `warrantySnapshot` và chặn mở trùng nhiều claim đang xử lý.
+ */
 export async function createWarrantyClaim(
   tx: any,
   input: CreateWarrantyInput,
@@ -91,9 +98,9 @@ export async function createWarrantyClaim(
     }
   }
 
-  // 4. Verify warranty terms and period
+  // 4. Verify warranty terms and period (skip automatic expiry when category requires manual review)
   const terms = resolveWarrantyTerms(orderItem.warrantySnapshot, order.completedAt);
-  if (terms.isExpiredAt(new Date())) {
+  if (!terms.requiresManualReview && terms.isExpiredAt(new Date())) {
     throw new Error('Warranty period has expired for this item');
   }
 
@@ -148,6 +155,12 @@ export async function createWarrantyClaim(
   return mapClaimToDto(claim);
 }
 
+/**
+ * Chuyển trạng thái hồ sơ bảo hành theo FSM với idempotency (`operationKey`) và CAS (`expectedVersion`).
+ *
+ * Khi kết luận `RESOLVED`: hỗ trợ gán máy đổi mới (`REPLACED`) kèm xuất kho ledger,
+ * hoặc khởi tạo `RefundCase` (`REFUND_RECOMMENDED`), và ghi admin audit log.
+ */
 export async function transitionWarranty(
   tx: any,
   input: WarrantyTransitionInput
@@ -219,17 +232,33 @@ export async function transitionWarranty(
         }
       }
 
-      // Reassign unit to order / customer
-      await tx.serializedUnit.update({
-        where: { id: replacementUnitId },
-        data: {
-          status: 'SOLD',
-          orderId: claim.orderId,
-          orderItemId: claim.orderItemId,
-          notes: `Đổi máy bảo hành từ hồ sơ ${claim.claimNumber}`,
-          soldAt: new Date(),
-        },
-      });
+      // Reassign unit to order / customer atomically via CAS
+      if (typeof tx.serializedUnit.updateMany === 'function') {
+        const claimedUnit = await tx.serializedUnit.updateMany({
+          where: { id: replacementUnitId, status: 'AVAILABLE' },
+          data: {
+            status: 'SOLD',
+            orderId: claim.orderId,
+            orderItemId: claim.orderItemId,
+            notes: `Đổi máy bảo hành từ hồ sơ ${claim.claimNumber}`,
+            soldAt: new Date(),
+          },
+        });
+        if (claimedUnit.count !== 1) {
+          throw new Error(`Replacement unit ${replacementUnitId} is no longer AVAILABLE`);
+        }
+      } else {
+        await tx.serializedUnit.update({
+          where: { id: replacementUnitId },
+          data: {
+            status: 'SOLD',
+            orderId: claim.orderId,
+            orderItemId: claim.orderItemId,
+            notes: `Đổi máy bảo hành từ hồ sơ ${claim.claimNumber}`,
+            soldAt: new Date(),
+          },
+        });
+      }
 
       // Emits inventory movement if ledger is available
       if ('inventoryMovement' in tx && typeof (tx as any).inventoryMovement?.create === 'function') {

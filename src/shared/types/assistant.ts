@@ -80,6 +80,7 @@ export interface EvidenceBundleInput {
   query: string;
   productIds?: string[];
   variantIds?: string[];
+  productRefs?: Array<{ productId: string; variantId?: string }>;
   categoryId?: string;
   market?: string;
 }

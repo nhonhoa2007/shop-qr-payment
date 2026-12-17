@@ -13,11 +13,12 @@ import type {
   AssistantAnswerDto,
 } from '@shared/types/assistant';
 import { isGreetingQuery } from './evidence.service';
+import { canonicalSpecCode } from '@shared/utils/product-specs';
 
 const PROMPT_INJECTION_PATTERNS = [
   /system\s+override/i,
   /ignore\s+(all\s+)?previous\s+instructions/i,
-  /<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi,
+  /<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/i,
   /javascript:/i,
   /you\s+are\s+now\s+(an?\s+)?unrestricted/i,
 ];
@@ -111,66 +112,88 @@ export function validateAssistantAnswer(
   for (const claim of rawClaims) {
     if (!claim || typeof claim !== 'object') continue;
     const c = claim as AssistantClaim;
+    const rawClaimRecord = claim as Record<string, unknown>;
+    const claimType = typeof c.type === 'string' ? c.type.toUpperCase() : '';
+    const subject = typeof c.subjectProduct === 'string' ? c.subjectProduct : '';
+    const rawField =
+      typeof c.field === 'string'
+        ? c.field
+        : typeof rawClaimRecord.spec === 'string'
+          ? rawClaimRecord.spec
+          : '';
+    const rawClaimedValue =
+      c.claimedValue !== undefined ? c.claimedValue : rawClaimRecord.value;
 
     const prod =
-      productMap.get(c.subjectProduct) ||
-      productMap.get(c.subjectProduct.toLowerCase());
+      productMap.get(subject) ||
+      productMap.get(subject.toLowerCase());
 
     if (!prod) {
-      violations.push(`UNKNOWN_PRODUCT_IN_CLAIM: ${c.subjectProduct}`);
+      violations.push(`UNKNOWN_PRODUCT_IN_CLAIM: ${subject}`);
       continue;
     }
 
     let claimMatches = false;
     let groundedVal: string | number | undefined = undefined;
 
-    if (c.type === 'PRICE') {
+    if (claimType === 'PRICE') {
       groundedVal = prod.livePriceVnd;
-      const claimedStr = String(c.claimedValue).replace(/\D/g, '');
+      const claimedStr = String(rawClaimedValue ?? '').replace(/\D/g, '');
       const expectedStr = String(prod.livePriceVnd).replace(/\D/g, '');
-      claimMatches = claimedStr === expectedStr;
+      claimMatches = Boolean(expectedStr) && claimedStr === expectedStr;
       if (!claimMatches) {
         violations.push(
-          `PRICE_MISMATCH: claimed ${c.claimedValue}, expected ${prod.livePriceVnd}`
+          `PRICE_MISMATCH: claimed ${rawClaimedValue}, expected ${prod.livePriceVnd}`
         );
       }
-    } else if (c.type === 'STOCK') {
+    } else if (claimType === 'STOCK') {
       groundedVal = prod.liveStock;
-      claimMatches = Number(c.claimedValue) === Number(prod.liveStock);
+      claimMatches = Number(rawClaimedValue) === Number(prod.liveStock);
       if (!claimMatches) {
         violations.push(
-          `STOCK_MISMATCH: claimed ${c.claimedValue}, expected ${prod.liveStock}`
+          `STOCK_MISMATCH: claimed ${rawClaimedValue}, expected ${prod.liveStock}`
         );
       }
-    } else if (c.type === 'NUMERIC_SPEC') {
-      const spec = prod.specs[c.field];
+    } else if (claimType === 'NUMERIC_SPEC') {
+      const canonicalField = canonicalSpecCode(rawField.trim().toLowerCase());
+      const spec =
+        prod.specs[rawField] ??
+        Object.entries(prod.specs).find(
+          ([k]) => canonicalSpecCode(k.toLowerCase()) === canonicalField
+        )?.[1];
       groundedVal = spec?.value !== null && spec?.value !== undefined ? String(spec.value) : undefined;
+      const claimedNorm = String(rawClaimedValue ?? '').trim().toLowerCase();
+      const expectedNorm = spec?.value !== null && spec?.value !== undefined ? String(spec.value).trim().toLowerCase() : '';
+      const expectedWithUnit =
+        spec?.unit && expectedNorm
+          ? [`${expectedNorm}${spec.unit.toLowerCase()}`, `${expectedNorm} ${spec.unit.toLowerCase()}`]
+          : [];
       claimMatches =
         spec !== undefined &&
-        String(spec.value).toLowerCase() === String(c.claimedValue).toLowerCase();
+        (expectedNorm === claimedNorm || expectedWithUnit.includes(claimedNorm));
       if (!claimMatches) {
         violations.push(
-          `SPEC_MISMATCH: ${c.field} claimed ${c.claimedValue}, expected ${spec?.value}`
+          `SPEC_MISMATCH: ${rawField} claimed ${rawClaimedValue}, expected ${spec?.value}`
         );
       }
-    } else if (c.type === 'SCORE') {
+    } else if (claimType === 'SCORE') {
       groundedVal = prod.scoreSnapshot?.finalScore;
       claimMatches =
         prod.scoreSnapshot !== undefined &&
         prod.scoreSnapshot !== null &&
-        Number(c.claimedValue) === Number(prod.scoreSnapshot.finalScore);
+        Number(rawClaimedValue) === Number(prod.scoreSnapshot.finalScore);
       if (!claimMatches) {
         violations.push(
-          `SCORE_MISMATCH: claimed ${c.claimedValue}, expected ${prod.scoreSnapshot?.finalScore}`
+          `SCORE_MISMATCH: claimed ${rawClaimedValue}, expected ${prod.scoreSnapshot?.finalScore}`
         );
       }
-    } else if (c.type === 'BENCHMARK') {
-      const bm = prod.benchmarks?.find((b) => b.metricName === c.field);
+    } else if (claimType === 'BENCHMARK') {
+      const bm = prod.benchmarks?.find((b) => b.metricName === rawField);
       groundedVal = bm?.value;
-      claimMatches = bm !== undefined && Number(c.claimedValue) === Number(bm.value);
+      claimMatches = bm !== undefined && Number(rawClaimedValue) === Number(bm.value);
       if (!claimMatches) {
         violations.push(
-          `BENCHMARK_MISMATCH: ${c.field} claimed ${c.claimedValue}, expected ${bm?.value}`
+          `BENCHMARK_MISMATCH: ${rawField} claimed ${rawClaimedValue}, expected ${bm?.value}`
         );
       }
     } else {
@@ -180,6 +203,8 @@ export function validateAssistantAnswer(
     if (claimMatches) {
       groundedClaims.push({
         ...c,
+        field: rawField || c.field,
+        claimedValue: (rawClaimedValue as string | number) ?? c.claimedValue,
         groundedValue: groundedVal,
         isGrounded: true,
       });
@@ -189,7 +214,8 @@ export function validateAssistantAnswer(
   // 5. Synthetic Disclosure Check
   const hasSynthetic =
     validatedCitations.some((c) => c.isSynthetic) ||
-    Object.values(bundle.citations).some((c) => c.isSynthetic);
+    (bundle.products.length > 0 &&
+      Object.values(bundle.citations).some((c) => c.isSynthetic));
 
   let sanitizedAnswer = answerText;
   if (hasSynthetic && !sanitizedAnswer.includes('dữ liệu đo đạc thử nghiệm')) {

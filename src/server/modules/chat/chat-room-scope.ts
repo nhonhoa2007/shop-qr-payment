@@ -13,9 +13,10 @@ export function canAccessChatRoom(
   room: { customerId: string | null; assignedStaffId: string | null } | null
 ): boolean {
   if (!room) return false;
+  if (room.customerId === user.id) return true;
   if (user.role === 'ADMIN') return true;
   if (user.role === 'STAFF') {
     return Boolean(user.permissions?.includes('chat') && room.assignedStaffId === user.id);
   }
-  return room.customerId === user.id;
+  return false;
 }

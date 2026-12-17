@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as ResetPasswordBody;
     const rawEmail = normalizeText(body.email);
     const otp = normalizeText(body.otp);
-    const newPassword = normalizeText(body.newPassword);
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
 
     if (!rawEmail || !otp || !newPassword) {
       return NextResponse.json({ error: 'Vui lòng cung cấp đầy đủ thông tin' }, { status: 400 });

@@ -149,17 +149,34 @@ export class ChatService {
       return { allowed: false, messages: [], otherName: '', order: null };
     }
 
-    const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
-    const isDirectMember = room.customerId === userId || room.assignedStaffId === userId;
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        role: true,
+        isBlocked: true,
+        staffPermissions: { select: { permission: true } },
+      },
+    });
+    if (!user || user.isBlocked) {
+      return { allowed: false, messages: [], otherName: '', order: null };
+    }
+    const canStaffChat =
+      user.role === 'ADMIN' ||
+      (user.role === 'STAFF' && user.staffPermissions.some((p) => p.permission === 'chat'));
+    const isDirectMember =
+      room.customerId === userId || (canStaffChat && room.assignedStaffId === userId);
 
     if (!isDirectMember) {
+      if (!canStaffChat) {
+        return { allowed: false, messages: [], otherName: '', order: null };
+      }
       if (hasParticipants) {
         let participant = await (prisma as any).chatRoomParticipant.findUnique({
           where: { roomId_userId: { roomId, userId } },
         });
 
         if (!participant) {
-          if (user?.role === 'ADMIN') {
+          if (user.role === 'ADMIN') {
             try {
               participant = await (prisma as any).chatRoomParticipant.create({
                 data: { roomId, userId },
@@ -174,7 +191,7 @@ export class ChatService {
           }
         }
       } else {
-        if (user?.role === 'ADMIN') {
+        if (user.role === 'ADMIN') {
           if (!room.assignedStaffId) {
             await (prisma as any).chatRoom.update({
               where: { id: roomId },

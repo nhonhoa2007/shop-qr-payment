@@ -21,7 +21,7 @@ export interface AdminTransactionItem {
   id: string;
   orderId: string;
   bankTransId: string | null;
-  amount: number;
+  amount: number | string;
   description: string;
   bankName: string | null;
   senderAccount: string | null;
@@ -34,7 +34,7 @@ export interface AdminTransactionItem {
     customerName: string;
     customerPhone: string;
     customerEmail: string | null;
-    totalAmount: number;
+    totalAmount: number | string;
     status: string;
     paymentStatus: string;
   } | null;
@@ -81,7 +81,7 @@ export function AdminTransactionsView({
 
   const totalAmount = transactions
     .filter((tx) => tx.verified)
-    .reduce((sum, tx) => sum + tx.amount, 0);
+    .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const handleOpenModal = () => {
     setForm({

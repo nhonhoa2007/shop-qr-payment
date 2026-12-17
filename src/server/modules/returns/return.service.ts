@@ -36,12 +36,19 @@ function mapReturnToDto(ret: any): ReturnRequestDto {
   };
 }
 
+/**
+ * Sinh mã phiếu đổi/trả hàng theo định dạng `TH<6-digit-timestamp><4-char-random>`.
+ */
 export function generateReturnNumber(): string {
   const timestamp = Date.now().toString().slice(-6);
   const random = Math.random().toString(36).substring(2, 6).toUpperCase();
   return `TH${timestamp}${random}`;
 }
 
+/**
+ * Tạo yêu cầu đổi/trả hàng (`ReturnRequest`) mới cho đơn hàng đã `COMPLETED` của khách hàng.
+ * Kiểm tra quyền sở hữu đơn, số lượng còn có thể trả (trừ phần đã trả và đang chờ duyệt) và Serial hợp lệ.
+ */
 export async function requestReturn(
   tx: any,
   input: RequestReturnInput,
@@ -198,6 +205,12 @@ export async function requestReturn(
   return mapReturnToDto(ret);
 }
 
+/**
+ * Chuyển trạng thái phiếu đổi/trả hàng theo FSM với idempotency (`operationKey`) và CAS (`expectedVersion`).
+ *
+ * Tự động khóa/nhả `returnedQuantity` trên `OrderItem`, đưa/hoàn hàng khỏi kho cách ly (`QUARANTINE`)
+ * thông qua `applyInventoryMovement`, cập nhật trạng thái `SerializedUnit` và ghi admin audit log.
+ */
 export async function transitionReturn(
   tx: any,
   input: ReturnTransitionInput
@@ -221,6 +234,17 @@ export async function transitionReturn(
   // 2. State transition check
   assertValidReturnTransition(ret.status, input.targetStatus);
 
+  if (
+    ret.status === 'INSPECTED' &&
+    input.targetStatus === 'REJECTED' &&
+    ret.disposition &&
+    ['RESTOCKABLE', 'DISPOSED', 'RETURN_TO_SUPPLIER'].includes(ret.disposition)
+  ) {
+    throw new Error(
+      `Cannot reject return ${ret.returnNumber} after terminal stock disposition (${ret.disposition}) has been applied`
+    );
+  }
+
   // 3. CAS version check
   if (ret.version !== input.expectedVersion) {
     throw new Error(
@@ -242,12 +266,29 @@ export async function transitionReturn(
           `Cannot approve return: returnedQuantity (${orderItem.returnedQuantity + item.quantity}) exceeds purchased quantity (${orderItem.quantity}) for item ${item.orderItemId}`
         );
       }
-      await tx.orderItem.update({
-        where: { id: item.orderItemId },
-        data: {
-          returnedQuantity: { increment: item.quantity },
-        },
-      });
+      if (typeof tx.orderItem.updateMany === 'function') {
+        const claimedQty = await tx.orderItem.updateMany({
+          where: {
+            id: item.orderItemId,
+            returnedQuantity: { lte: orderItem.quantity - item.quantity },
+          },
+          data: {
+            returnedQuantity: { increment: item.quantity },
+          },
+        });
+        if (claimedQty.count !== 1) {
+          throw new Error(
+            `Cannot approve return: concurrent returnedQuantity conflict for item ${item.orderItemId}`
+          );
+        }
+      } else {
+        await tx.orderItem.update({
+          where: { id: item.orderItemId },
+          data: {
+            returnedQuantity: { increment: item.quantity },
+          },
+        });
+      }
     }
   }
 
@@ -348,7 +389,6 @@ export async function transitionReturn(
         version: { increment: 1 },
         lastOperationKey: input.operationKey,
         timeline: updatedTimeline,
-        disposition: input.disposition ?? ret.disposition,
         dispositionNotes: input.dispositionNotes ?? ret.dispositionNotes,
         resolvedAt: input.targetStatus === 'RESOLVED' ? new Date() : ret.resolvedAt,
       },
@@ -416,6 +456,26 @@ export async function applyReturnDisposition(
     throw new Error(`Disposition has already been applied (${ret.disposition}) to return request ${ret.returnNumber}`);
   }
 
+  let casClaimedBeforeMovement = false;
+  if (typeof tx.returnRequest.updateMany === 'function') {
+    const claimed = await tx.returnRequest.updateMany({
+      where: {
+        id: ret.id,
+        status: 'INSPECTED',
+        disposition: null,
+      },
+      data: {
+        disposition: input.disposition,
+        dispositionNotes: input.notes ?? null,
+        version: { increment: 1 },
+      },
+    });
+    if (claimed.count !== 1) {
+      throw new Error(`Disposition has already been applied or status changed for return request ${ret.returnNumber}`);
+    }
+    casClaimedBeforeMovement = true;
+  }
+
   // Disposition RESTOCKABLE moves stock from quarantine to available
   if (input.disposition === 'RESTOCKABLE') {
     for (const item of (ret.items as ReturnItemPayload[])) {
@@ -476,13 +536,15 @@ export async function applyReturnDisposition(
     }
   }
 
-  await tx.returnRequest.update({
-    where: { id: ret.id },
-    data: {
-      disposition: input.disposition,
-      dispositionNotes: input.notes ?? null,
-    },
-  });
+  if (!casClaimedBeforeMovement) {
+    await tx.returnRequest.update({
+      where: { id: ret.id },
+      data: {
+        disposition: input.disposition,
+        dispositionNotes: input.notes ?? null,
+      },
+    });
+  }
 
   await appendAdminAudit(tx, {
     operationKey: input.operationKey,

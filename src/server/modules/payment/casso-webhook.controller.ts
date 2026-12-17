@@ -136,36 +136,43 @@ export async function POST(req: Request) {
             }
 
             if (topupResult.success && !topupResult.alreadyProcessed && topupResult.userId) {
-              const jsonSafeBalance = typeof topupResult.newBalance === 'bigint'
-                ? topupResult.newBalance.toString()
-                : topupResult.newBalance;
-              await pusherServer.trigger(`private-user-${topupResult.userId}`, 'wallet-updated', {
-                balance: jsonSafeBalance,
-                topupAmount: Math.round(topupAmount),
-                topupCode,
-              });
+              try {
+                const jsonSafeBalance = typeof topupResult.newBalance === 'bigint'
+                  ? topupResult.newBalance.toString()
+                  : topupResult.newBalance;
+                await pusherServer.trigger(`private-user-${topupResult.userId}`, 'wallet-updated', {
+                  balance: jsonSafeBalance,
+                  topupAmount: Math.round(topupAmount),
+                  topupCode,
+                });
 
-              await pusherServer.trigger(`private-user-${topupResult.userId}`, 'payment-success', {
-                topupCode,
-                amount: Math.round(topupAmount),
-                type: 'TOPUP',
-              });
-
-              await createNotification({
-                userId: topupResult.userId,
-                type: 'PAYMENT_RECEIVED',
-                title: 'Nạp tiền ví thành công',
-                message: `Bạn đã nạp thành công ${Math.round(topupAmount).toLocaleString('vi-VN')}đ vào Ví Shop qua ngân hàng (Mã GD: ${topupCode}).`,
-                data: {
+                await pusherServer.trigger(`private-user-${topupResult.userId}`, 'payment-success', {
                   topupCode,
                   amount: Math.round(topupAmount),
-                  balance: jsonSafeBalance,
-                },
-              });
+                  type: 'TOPUP',
+                });
+
+                await createNotification({
+                  userId: topupResult.userId,
+                  type: 'PAYMENT_RECEIVED',
+                  title: 'Nạp tiền ví thành công',
+                  message: `Bạn đã nạp thành công ${Math.round(topupAmount).toLocaleString('vi-VN')}đ vào Ví Shop qua ngân hàng (Mã GD: ${topupCode}).`,
+                  data: {
+                    topupCode,
+                    amount: Math.round(topupAmount),
+                    balance: jsonSafeBalance,
+                  },
+                });
+              } catch (notifyErr) {
+                console.error('[Casso Webhook] Post-commit topup notification error:', notifyErr);
+              }
             }
           } catch (topupErr) {
             console.error('[Casso Webhook] Lỗi xử lý nạp tiền ví:', topupErr);
-            await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: 'Lỗi xử lý nạp ví; cần đối soát thủ công' } });
+            await prisma.bankTransfer.updateMany({
+              where: { id: ledger.id, status: 'PENDING_REVIEW' },
+              data: { reviewReason: 'Lỗi xử lý nạp ví; cần đối soát thủ công' },
+            });
           }
         }
         continue;
@@ -197,6 +204,7 @@ export async function POST(req: Request) {
             receivedAt: receivedAt!,
             rawWebhookData: txn,
             now: receivedAt!,
+            paymentRequestCode: order.orderCode,
           });
         });
       } catch (err) {
@@ -220,56 +228,63 @@ export async function POST(req: Request) {
       }
 
       if (!createdTransaction) {
-        await prisma.bankTransfer.update({ where: { id: ledger.id }, data: { reviewReason: 'Trạng thái đơn đã thay đổi; cần đối soát' } });
+        await prisma.bankTransfer.updateMany({
+          where: { id: ledger.id, status: 'PENDING_REVIEW' },
+          data: { reviewReason: 'Trạng thái đơn đã thay đổi; cần đối soát' },
+        });
         continue;
       }
       telegramOutboxEnqueued = true;
 
-      if (order.userId) {
-        await createNotification({
-          userId: order.userId,
-          type: 'PAYMENT_RECEIVED',
-          title: 'Thanh toán thành công',
-          message: `Đơn hàng ${order.orderCode} đã được thanh toán`,
-          data: { orderId: order.id, orderCode: order.orderCode },
-        });
-
-        await pusherServer.trigger(
-          `private-user-${order.userId}`,
-          'payment-success',
-          { orderId: order.orderCode, amount: order.totalAmount.toString() }
-        );
-      }
-
-      const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
-      for (const admin of admins) {
-        await createNotification({
-          userId: admin.id,
-          type: 'PAYMENT_RECEIVED',
-          title: `Nhận thanh toán ${order.totalAmount.toLocaleString('vi-VN')}đ`,
-          message: `Đơn hàng ${order.orderCode} từ ${order.customerName}`,
-          data: { orderId: order.id },
-        });
-      }
-
-      if (order.chatRoom) {
-        const adminUser = admins[0];
-        if (adminUser) {
-          const content = `Đơn hàng ${order.orderCode} đã thanh toán thành công.`;
-          const message = await prisma.message.create({
-            data: {
-              roomId: order.chatRoom.id,
-              senderId: adminUser.id,
-              content,
-              type: 'SYSTEM',
-            },
-            include: { sender: { select: { id: true, name: true, avatar: true } } },
+      try {
+        if (order.userId) {
+          await createNotification({
+            userId: order.userId,
+            type: 'PAYMENT_RECEIVED',
+            title: 'Thanh toán thành công',
+            message: `Đơn hàng ${order.orderCode} đã được thanh toán`,
+            data: { orderId: order.id, orderCode: order.orderCode },
           });
-          await pusherServer.trigger(`private-chat-${order.chatRoom.id}`, 'new-message', {
-            ...message,
-            createdAt: message.createdAt.toISOString(),
+
+          await pusherServer.trigger(
+            `private-user-${order.userId}`,
+            'payment-success',
+            { orderId: order.orderCode, amount: order.totalAmount.toString() }
+          );
+        }
+
+        const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
+        for (const admin of admins) {
+          await createNotification({
+            userId: admin.id,
+            type: 'PAYMENT_RECEIVED',
+            title: `Nhận thanh toán ${order.totalAmount.toLocaleString('vi-VN')}đ`,
+            message: `Đơn hàng ${order.orderCode} từ ${order.customerName}`,
+            data: { orderId: order.id },
           });
         }
+
+        if (order.chatRoom) {
+          const adminUser = admins[0];
+          if (adminUser) {
+            const content = `Đơn hàng ${order.orderCode} đã thanh toán thành công.`;
+            const message = await prisma.message.create({
+              data: {
+                roomId: order.chatRoom.id,
+                senderId: adminUser.id,
+                content,
+                type: 'SYSTEM',
+              },
+              include: { sender: { select: { id: true, name: true, avatar: true } } },
+            });
+            await pusherServer.trigger(`private-chat-${order.chatRoom.id}`, 'new-message', {
+              ...message,
+              createdAt: message.createdAt.toISOString(),
+            });
+          }
+        }
+      } catch (notifyErr) {
+        console.error('[Casso Webhook] Post-commit order notification error:', notifyErr);
       }
 
       try {

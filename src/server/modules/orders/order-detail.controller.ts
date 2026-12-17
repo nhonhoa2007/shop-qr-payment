@@ -18,13 +18,20 @@ import {
   validateOrderTransition,
 } from '@server/modules/orders/orders.fsm';
 import { resolveOperatorAccess } from '@server/modules/admin/guards';
-import { serializeOrderDto } from '@server/modules/money/money-serialization';
+import { serializeMoneyVnd, serializeOrderDto } from '@server/modules/money/money-serialization';
 
 interface UpdateOrderBody {
   status?: unknown;
   paymentStatus?: unknown;
 }
 
+/**
+ * Controller lấy chi tiết một đơn hàng theo ID kèm sản phẩm, giao dịch ngân hàng và vận đơn.
+ *
+ * @endpoint GET /api/orders/[id]
+ * @security
+ * - Bắt buộc đăng nhập; chỉ chủ đơn hàng hoặc Operator có quyền `orders` mới được truy cập
+ */
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -63,6 +70,16 @@ export async function GET(
   }
 }
 
+/**
+ * Controller cập nhật trạng thái đơn hàng, duyệt vận đơn GHN hoặc hủy/hoàn tiền đơn.
+ *
+ * @endpoint PATCH /api/orders/[id]
+ * @security
+ * - Không cho phép cập nhật trực tiếp `paymentStatus` qua API này (chỉ đổi qua ngân hàng, ví hoặc hoàn tiền)
+ * - Khách hàng chỉ được phép tự hủy đơn của mình khi còn ở trạng thái `PENDING`
+ * - Kiểm tra hợp lệ chuyển trạng thái qua FSM (`validateOrderTransition`) và CAS theo `status`/`paymentStatus`
+ * - Tự động trừ kho/ghi nhận Serial khi chuyển `SHIPPING`, hoàn tiền về ví khi hủy đơn đã trả, hoặc nhả kho/mã giảm giá khi hủy đơn chưa trả
+ */
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -206,6 +223,13 @@ export async function PATCH(
       } else if (shouldReleaseStock) {
         await releaseOrderStock(tx, currentOrder.items, `order:${currentOrder.id}:release`);
 
+        if ('paymentRequest' in tx && typeof (tx as any).paymentRequest?.updateMany === 'function') {
+          await (tx as any).paymentRequest.updateMany({
+            where: { orderId: currentOrder.id, status: 'PENDING' },
+            data: { status: 'EXPIRED' },
+          });
+        }
+
         // Revert coupon usage if cancelled unpaid
         if (currentOrder.couponId) {
           await tx.coupon.update({
@@ -234,44 +258,51 @@ export async function PATCH(
     });
 
     if (currentOrder.userId) {
-      if (nextPaymentStatus === 'PAID' && currentOrder.paymentStatus !== 'PAID') {
-        await createNotification({
-          userId: currentOrder.userId,
-          type: 'PAYMENT_RECEIVED',
-          title: 'Thanh toán đã được xác nhận',
-          message: `Đơn hàng ${currentOrder.orderCode} (${formatVND(currentOrder.totalAmount)}) đã được xác nhận thanh toán.`,
-          data: { orderId: currentOrder.id, orderCode: currentOrder.orderCode },
-        });
-
-        await pusherServer.trigger(
-          `private-user-${currentOrder.userId}`,
-          'payment-success',
-          { orderId: currentOrder.orderCode, amount: currentOrder.totalAmount }
-        );
-      }
-
-      if (nextStatus && nextStatus !== currentOrder.status) {
-        if (shouldRefundPaidOrder) {
-          await pusherServer.trigger(`private-user-${currentOrder.userId}`, 'wallet-updated', {});
+      try {
+        if (nextPaymentStatus === 'PAID' && currentOrder.paymentStatus !== 'PAID') {
           await createNotification({
             userId: currentOrder.userId,
             type: 'PAYMENT_RECEIVED',
-            title: 'Đơn hàng đã hủy & hoàn tiền',
-            message: `Đơn hàng ${currentOrder.orderCode} đã bị hủy và được hoàn ${formatVND(currentOrder.totalAmount)} vào Ví Shop.`,
-            data: { orderId: currentOrder.id, refundedAmount: currentOrder.totalAmount },
+            title: 'Thanh toán đã được xác nhận',
+            message: `Đơn hàng ${currentOrder.orderCode} (${formatVND(currentOrder.totalAmount)}) đã được xác nhận thanh toán.`,
+            data: { orderId: currentOrder.id, orderCode: currentOrder.orderCode },
           });
-        } else {
-          const notif = STATUS_NOTIFICATION_MAP[nextStatus];
-          if (notif) {
+
+          await pusherServer.trigger(
+            `private-user-${currentOrder.userId}`,
+            'payment-success',
+            { orderId: currentOrder.orderCode, amount: serializeMoneyVnd(currentOrder.totalAmount) }
+          );
+        }
+
+        if (nextStatus && nextStatus !== currentOrder.status) {
+          if (shouldRefundPaidOrder) {
+            await pusherServer.trigger(`private-user-${currentOrder.userId}`, 'wallet-updated', {});
             await createNotification({
               userId: currentOrder.userId,
-              type: notif.type,
-              title: notif.title,
-              message: notif.message(currentOrder.orderCode),
-              data: { orderId: currentOrder.id, orderCode: currentOrder.orderCode },
+              type: 'PAYMENT_RECEIVED',
+              title: 'Đơn hàng đã hủy & hoàn tiền',
+              message: `Đơn hàng ${currentOrder.orderCode} đã bị hủy và được hoàn ${formatVND(currentOrder.totalAmount)} vào Ví Shop.`,
+              data: {
+                orderId: currentOrder.id,
+                refundedAmount: serializeMoneyVnd(currentOrder.totalAmount),
+              },
             });
+          } else {
+            const notif = STATUS_NOTIFICATION_MAP[nextStatus];
+            if (notif) {
+              await createNotification({
+                userId: currentOrder.userId,
+                type: notif.type,
+                title: notif.title,
+                message: notif.message(currentOrder.orderCode),
+                data: { orderId: currentOrder.id, orderCode: currentOrder.orderCode },
+              });
+            }
           }
         }
+      } catch (notifyErr) {
+        console.error('[Order Detail] Post-commit notification error:', notifyErr);
       }
     }
 
@@ -290,20 +321,24 @@ export async function PATCH(
       }
 
       if (sysMsg) {
-        await prisma.message.create({
-          data: {
-            roomId: currentOrder.chatRoom.id,
-            senderId: session.user.id,
+        try {
+          await prisma.message.create({
+            data: {
+              roomId: currentOrder.chatRoom.id,
+              senderId: session.user.id,
+              content: sysMsg,
+              type: 'SYSTEM',
+            },
+          });
+
+          await pusherServer.trigger(`private-chat-${currentOrder.chatRoom.id}`, 'new-message', {
             content: sysMsg,
             type: 'SYSTEM',
-          },
-        });
-
-        await pusherServer.trigger(`private-chat-${currentOrder.chatRoom.id}`, 'new-message', {
-          content: sysMsg,
-          type: 'SYSTEM',
-          createdAt: new Date().toISOString(),
-        });
+            createdAt: new Date().toISOString(),
+          });
+        } catch (chatErr) {
+          console.error('[Order Detail] Post-commit chat notification error:', chatErr);
+        }
       }
     }
 

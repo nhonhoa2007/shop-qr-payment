@@ -3,7 +3,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { formatVND, formatDate } from '@shared/utils';
-import { pusherClient } from '@client/infrastructure/pusher-client';
+import {
+  subscribePusherChannel,
+  unsubscribePusherChannel,
+} from '@client/infrastructure/pusher-client';
 import {
   Wallet,
   ArrowUpRight,
@@ -57,11 +60,13 @@ export function WalletView({ initialWallet, userName, userId }: WalletViewProps)
   useEffect(() => {
     if (!userId) return;
 
-    const channel = pusherClient.subscribe(`private-user-${userId}`);
+    const channelName = `private-user-${userId}`;
+    const channel = subscribePusherChannel(channelName);
 
-    const handleWalletUpdated = (data: { balance: number }) => {
-      if (typeof data.balance === 'number') {
-        setBalance(data.balance);
+    const handleWalletUpdated = (data: { balance?: number | string }) => {
+      if (typeof data.balance === 'number' || typeof data.balance === 'string') {
+        const parsed = Number(data.balance);
+        if (Number.isFinite(parsed)) setBalance(parsed);
       }
       refreshWalletData();
     };
@@ -70,7 +75,7 @@ export function WalletView({ initialWallet, userName, userId }: WalletViewProps)
 
     return () => {
       channel.unbind('wallet-updated', handleWalletUpdated);
-      pusherClient.unsubscribe(`private-user-${userId}`);
+      unsubscribePusherChannel(channelName);
     };
   }, [userId, refreshWalletData]);
 

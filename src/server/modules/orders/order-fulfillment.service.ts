@@ -175,7 +175,7 @@ export async function approveAndFulfillOrder(orderId: string, db: typeof prisma 
           },
         });
 
-        await pusherServer.trigger(`private-user-${order.userId}`, 'order-status-updated', {
+        await pusherServer.trigger(`private-user-${order.userId}`, 'order-status-changed', {
           orderId: order.id,
           orderCode: order.orderCode,
           status: 'PROCESSING',

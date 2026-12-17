@@ -53,6 +53,13 @@ export function bigIntJsonReplacer(_key: string, value: unknown): unknown {
   return value;
 }
 
+/**
+ * Deeply converts all BigInt fields in a DTO/payload into JSON-safe strings.
+ */
+export function serializeBigIntJson<T>(data: T): T {
+  return JSON.parse(JSON.stringify(data, bigIntJsonReplacer)) as T;
+}
+
 export type MoneyValue = bigint | number | string;
 
 export function serializeProductDto<
@@ -117,6 +124,11 @@ export function serializeOrderDto<
       product?: { price: MoneyValue; variants?: Array<{ price: MoneyValue }> };
       variant?: { price: MoneyValue } | null;
     }>;
+    bankTransfers?: Array<{ amount: MoneyValue }>;
+    shipment?: {
+      shippingFee?: MoneyValue | null;
+      codAmount?: MoneyValue | null;
+    } | null;
   }
 >(order: T) {
   return {
@@ -172,6 +184,46 @@ export function serializeOrderDto<
         variant: item.variant ? serializeProductDto(item.variant) : item.variant,
       };
     }),
+    bankTransfers: order.bankTransfers?.map((transfer) => ({
+      ...transfer,
+      amount:
+        typeof transfer.amount === 'bigint' && transfer.amount < BigInt(0)
+          ? serializeSignedMoneyVnd(transfer.amount)
+          : serializeMoneyVnd(
+              typeof transfer.amount === 'bigint'
+                ? transfer.amount
+                : parseMoneyVnd(transfer.amount, 'amount')
+            ),
+    })),
+    shipment: order.shipment
+      ? {
+          ...order.shipment,
+          ...(order.shipment.shippingFee !== undefined
+            ? {
+                shippingFee:
+                  order.shipment.shippingFee != null
+                    ? serializeMoneyVnd(
+                        typeof order.shipment.shippingFee === 'bigint'
+                          ? order.shipment.shippingFee
+                          : parseMoneyVnd(order.shipment.shippingFee, 'shippingFee')
+                      )
+                    : null,
+              }
+            : {}),
+          ...(order.shipment.codAmount !== undefined
+            ? {
+                codAmount:
+                  order.shipment.codAmount != null
+                    ? serializeMoneyVnd(
+                        typeof order.shipment.codAmount === 'bigint'
+                          ? order.shipment.codAmount
+                          : parseMoneyVnd(order.shipment.codAmount, 'codAmount')
+                      )
+                    : null,
+              }
+            : {}),
+        }
+      : order.shipment,
   };
 }
 

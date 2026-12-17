@@ -35,7 +35,10 @@ import type {
   SerializedShipment,
   SerializedShipmentLog,
 } from '@shared/types';
-import { pusherClient } from '@client/infrastructure/pusher-client';
+import {
+  subscribePusherChannel,
+  unsubscribePusherChannel,
+} from '@client/infrastructure/pusher-client';
 
 export type {
   SerializedOrder,
@@ -72,18 +75,22 @@ export function OrdersView({ orders: initialOrders, currentUserId }: OrdersViewP
   useEffect(() => {
     if (!currentUserId) return;
 
-    const channel = pusherClient.subscribe(`private-user-${currentUserId}`);
+    const channelName = `private-user-${currentUserId}`;
+    const channel = subscribePusherChannel(channelName);
 
-    channel.bind('order-status-changed', (data: { orderId: string; status: string }) => {
+    const handleOrderStatusChanged = (data: { orderId: string; status: string }) => {
       if (data?.orderId && data?.status) {
         setOrders((prev) =>
           prev.map((o) => (o.id === data.orderId ? { ...o, status: data.status } : o))
         );
       }
-    });
+    };
+
+    channel.bind('order-status-changed', handleOrderStatusChanged);
 
     return () => {
-      pusherClient.unsubscribe(`private-user-${currentUserId}`);
+      channel.unbind('order-status-changed', handleOrderStatusChanged);
+      unsubscribePusherChannel(channelName);
     };
   }, [currentUserId]);
 

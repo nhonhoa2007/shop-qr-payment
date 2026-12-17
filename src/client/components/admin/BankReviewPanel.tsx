@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { formatVND } from '@shared/utils';
 
 interface BankTransfer {
-  id: string; bankTransId: string | null; amount: number; description: string;
-  reviewReason: string | null; order: { orderCode: string; totalAmount: number } | null;
+  id: string; bankTransId: string | null; amount: number | string; description: string;
+  reviewReason: string | null; order: { orderCode: string; totalAmount: number | string } | null;
 }
 interface RefundCase {
-  id: string; amount: number; reason: string; order: { orderCode: string } | null;
+  id: string; amount: number | string; reason: string; order: { orderCode: string } | null;
 }
 
 export function BankReviewPanel() {
@@ -52,7 +53,7 @@ export function BankReviewPanel() {
     <div className="max-h-72 overflow-y-auto space-y-2">
       {transfers.map((item) => <label key={item.id} className="flex gap-3 items-start border rounded-lg p-3 text-sm">
         <input type="checkbox" checked={selected.includes(item.id)} onChange={(e) => setSelected((current) => e.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />
-        <span><strong>{item.bankTransId || 'Thiếu mã GD'}</strong> · {item.amount.toLocaleString('vi-VN')}đ · {item.order?.orderCode || 'Chưa khớp đơn'}<br />{item.description}<br /><span className="text-amber-700">{item.reviewReason || 'Cần kiểm tra'}</span></span>
+        <span><strong>{item.bankTransId || 'Thiếu mã GD'}</strong> · {formatVND(item.amount)} · {item.order?.orderCode || 'Chưa khớp đơn'}<br />{item.description}<br /><span className="text-amber-700">{item.reviewReason || 'Cần kiểm tra'}</span></span>
       </label>)}
       {!transfers.length && <p className="text-sm text-gray-500">Không có giao dịch chờ đối soát.</p>}
     </div>
@@ -64,6 +65,6 @@ export function BankReviewPanel() {
       <button className="bg-blue-600 text-white rounded-lg px-4 py-2 disabled:opacity-50" disabled={busy || !selected.length} onClick={() => void submit('APPLY_ORDER')}>Khớp đơn</button>
       <button className="bg-amber-700 text-white rounded-lg px-4 py-2 disabled:opacity-50" disabled={busy || !selected.length} onClick={() => void submit('MARK_REFUNDED')}>Xác nhận đã hoàn các giao dịch chọn</button>
     </div>
-    {refunds.length > 0 && <div className="border-t pt-4 space-y-2"><h3 className="font-semibold">Yêu cầu hoàn tiền</h3>{refunds.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 border rounded-lg p-3 text-sm"><span>{item.order?.orderCode || 'Giao dịch ngân hàng'} · {item.amount.toLocaleString('vi-VN')}đ · {item.reason}</span><button disabled={busy} className="shrink-0 bg-amber-700 text-white rounded-lg px-3 py-2 disabled:opacity-50" onClick={() => void submit('RESOLVE_REFUND', item.id)}>Xác nhận đã hoàn</button></div>)}</div>}
+    {refunds.length > 0 && <div className="border-t pt-4 space-y-2"><h3 className="font-semibold">Yêu cầu hoàn tiền</h3>{refunds.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 border rounded-lg p-3 text-sm"><span>{item.order?.orderCode || 'Giao dịch ngân hàng'} · {formatVND(item.amount)} · {item.reason}</span><button disabled={busy} className="shrink-0 bg-amber-700 text-white rounded-lg px-3 py-2 disabled:opacity-50" onClick={() => void submit('RESOLVE_REFUND', item.id)}>Xác nhận đã hoàn</button></div>)}</div>}
   </section>;
 }

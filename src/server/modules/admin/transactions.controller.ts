@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@server/modules/auth/auth-options';
 import { prisma } from '@server/database/prisma';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,7 +77,7 @@ export async function GET(req: Request) {
       createdAt: b.createdAt,
     }));
 
-    return NextResponse.json({ transactions });
+    return NextResponse.json(serializeBigIntJson({ transactions }));
   } catch (error: unknown) {
     console.error('Fetch transactions error:', error);
     return NextResponse.json({ error: 'Lỗi tải danh sách giao dịch' }, { status: 500 });

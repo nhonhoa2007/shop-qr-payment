@@ -4,6 +4,7 @@ import { authOptions } from '@server/modules/auth/auth-options';
 import { prisma } from '@server/database/prisma';
 import { reserveOrderStock } from '@server/modules/inventory/inventory.service';
 import { appendAdminAudit } from '@server/modules/admin/audit-log.service';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 
 async function adminId() {
   const session = await getServerSession(authOptions);
@@ -16,7 +17,7 @@ export async function GET() {
     prisma.bankTransfer.findMany({ where: { status: 'PENDING_REVIEW' }, include: { order: { select: { orderCode: true, totalAmount: true, status: true } } }, orderBy: { createdAt: 'desc' }, take: 100 }),
     prisma.refundCase.findMany({ where: { status: 'OPEN' }, include: { order: { select: { orderCode: true, paymentStatus: true } } }, orderBy: { createdAt: 'desc' }, take: 100 }),
   ]);
-  return NextResponse.json({ bankTransfers, refundCases });
+  return NextResponse.json(serializeBigIntJson({ bankTransfers, refundCases }));
 }
 
 export async function POST(req: Request) {

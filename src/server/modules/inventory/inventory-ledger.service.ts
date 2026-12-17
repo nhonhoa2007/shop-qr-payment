@@ -8,6 +8,9 @@ import type {
 
 export class InsufficientStockError extends Error {}
 
+/**
+ * Tạo mã băm SHA-256 chuẩn hóa cho payload biến động tồn kho nhằm phát hiện xung đột `operationKey`.
+ */
 export function computeMovementFingerprint(input: ApplyMovementInput): string {
   const normalized = {
     target: {
@@ -26,6 +29,14 @@ export function computeMovementFingerprint(input: ApplyMovementInput): string {
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
+/**
+ * Ghi nhận một biến động tồn kho append-only vào sổ cái `InventoryMovement` và cập nhật projection.
+ *
+ * Bảo đảm:
+ * - Idempotency theo `operationKey` + `payloadFingerprint`
+ * - Bất biến không âm cho `onHandStock`, `reservedStock`, `quarantinedStock` và `availableStock`
+ * - Compare-And-Set (CAS) theo `stockVersion` và đồng bộ tồn kho giữa biến thể với sản phẩm cha
+ */
 export async function applyInventoryMovement(
   tx: any,
   input: ApplyMovementInput
@@ -128,8 +139,8 @@ export async function applyInventoryMovement(
 
   const deltaStock = afterAvailable - beforeAvailable;
 
-  // Existing reservations must remain releasable after a product is unpublished.
-  const activeFilter = input.kind === 'RELEASE' ? {} : { isActive: true };
+  // Only RESERVE requires active products; SHIP/RELEASE/QUARANTINE/RESTOCK/ADJUST must work after unpublishing.
+  const activeFilter = input.kind === 'RESERVE' ? { isActive: true } : {};
 
   // 6. CAS update on projection fields
   if (isVariant) {
@@ -227,6 +238,10 @@ export async function applyInventoryMovement(
   };
 }
 
+/**
+ * Đọc số liệu tồn kho projection hiện tại (`onHandStock`, `reservedStock`, `quarantinedStock`, `availableStock`, `stockVersion`)
+ * của sản phẩm hoặc biến thể mục tiêu.
+ */
 export async function getInventoryProjection(
   tx: any,
   target: StockTarget
@@ -266,6 +281,9 @@ export async function getInventoryProjection(
   };
 }
 
+/**
+ * Đối soát tổng các biến động trong `InventoryMovement` với số liệu projection đang lưu trên Product/Variant.
+ */
 export async function reconcileInventoryLedger(
   tx: any,
   target: StockTarget
@@ -311,6 +329,9 @@ function needsLegacyOpening(entity: { stock?: number | null; onHandStock?: numbe
   return (entity.stock ?? 0) > 0 && entity.onHandStock === 0 && entity.reservedStock === 0 && entity.quarantinedStock === 0;
 }
 
+/**
+ * Khởi tạo bút toán tồn kho đầu kỳ (`OPENING_LEGACY`) cho các sản phẩm/biến thể legacy chưa có lịch sử ledger.
+ */
 export async function backfillOpeningLegacyMovements(
   tx: any
 ): Promise<{ createdCount: number }> {

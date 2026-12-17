@@ -55,8 +55,11 @@ export async function claimCouponForOrder(
     return { success: false, error: 'Mã giảm giá đã hết lượt sử dụng' };
   }
 
-  // 2. Per-user limit check: count valid claimed orders
+  // 2. Per-user limit check: serialize concurrent claims per (userId, couponId) then count
   if (coupon.perUserLimit !== null) {
+    if (typeof tx.$executeRaw === 'function') {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.userId}), hashtext(${input.couponId}))`;
+    }
     const userClaimCount = await tx.order.count({
       where: {
         couponId: input.couponId,

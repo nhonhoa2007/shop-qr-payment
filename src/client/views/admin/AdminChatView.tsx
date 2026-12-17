@@ -204,6 +204,7 @@ export function AdminChatView({
             {selectedRoomId && currentUserId ? (
               <div className="h-[700px] flex flex-col">
                 <ChatWindow
+                  key={selectedRoomId}
                   roomId={selectedRoomId}
                   currentUserId={currentUserId}
                   initialMessages={initialMessages}

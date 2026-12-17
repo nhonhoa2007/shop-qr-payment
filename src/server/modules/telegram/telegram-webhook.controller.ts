@@ -40,8 +40,16 @@ function safeCompareSecret(provided: string, expected: string): boolean {
 
 export async function POST(req: Request) {
   try {
-    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-    if (expectedSecret) {
+    const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+    if (!expectedSecret) {
+      if (process.env.NODE_ENV === 'production') {
+        console.error('[Telegram Webhook] Missing TELEGRAM_WEBHOOK_SECRET in production');
+        return NextResponse.json(
+          { error: 'Server misconfigured: TELEGRAM_WEBHOOK_SECRET missing' },
+          { status: 500 }
+        );
+      }
+    } else {
       const providedSecret = req.headers.get('x-telegram-bot-api-secret-token');
       if (!providedSecret || !safeCompareSecret(providedSecret, expectedSecret)) {
         return NextResponse.json(

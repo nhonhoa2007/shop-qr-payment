@@ -3,7 +3,10 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@server/modules/auth/auth-options';
 import { prisma } from '@server/database/prisma';
 import { refundOrderToWallet } from '@server/modules/wallet/wallet.service';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 import type { CarrierName } from '@/types';
+
+class ManualFulfillmentRollbackError extends Error {}
 
 export type ManualFulfillmentOutcome = 'CANCEL_AND_REFUND' | 'EXTERNAL_SHIPMENT';
 
@@ -90,48 +93,99 @@ export async function resolveManualFulfillment(
   reviewerId: string,
   db: typeof prisma = prisma
 ) {
-  return await db.$transaction(async (tx) => {
-    // 1. Khóa trạng thái đơn hàng nguyên tử qua CAS claim
-    const claimed = await tx.order.updateMany({
-      where: {
-        id: input.orderId,
-        fulfillmentState: 'REVIEW',
-      },
-      data: {
-        fulfillmentState: 'REQUESTING',
-      },
-    });
+  try {
+    return await db.$transaction(async (tx) => {
+      // 1. Khóa trạng thái đơn hàng nguyên tử qua CAS claim
+      const claimed = await tx.order.updateMany({
+        where: {
+          id: input.orderId,
+          fulfillmentState: 'REVIEW',
+        },
+        data: {
+          fulfillmentState: 'REQUESTING',
+        },
+      });
 
-    if (claimed.count !== 1) {
-      return {
-        success: false,
-        error: 'Đơn hàng không ở trạng thái chờ kiểm tra fulfillment (REVIEW) hoặc đang được xử lý đồng thời',
-      };
-    }
-
-    const order = await tx.order.findUniqueOrThrow({
-      where: { id: input.orderId },
-      include: { shipment: true, items: true },
-    });
-
-    if (input.outcome === 'CANCEL_AND_REFUND') {
-      const refundResult = await refundOrderToWallet(
-        tx,
-        order.id,
-        `Hủy và hoàn tiền do kiểm tra fulfillment: ${input.reason}`
-      );
-      if (!refundResult.success) {
-        throw new Error(refundResult.error || 'Hoàn tiền thất bại');
+      if (claimed.count !== 1) {
+        return {
+          success: false,
+          error: 'Đơn hàng không ở trạng thái chờ kiểm tra fulfillment (REVIEW) hoặc đang được xử lý đồng thời',
+        };
       }
+
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: input.orderId },
+        include: { shipment: true, items: true },
+      });
+
+      if (input.outcome === 'CANCEL_AND_REFUND') {
+        const refundResult = await refundOrderToWallet(
+          tx,
+          order.id,
+          `Hủy và hoàn tiền do kiểm tra fulfillment: ${input.reason}`
+        );
+        if (!refundResult.success) {
+          throw new Error(refundResult.error || 'Hoàn tiền thất bại');
+        }
+
+        await tx.order.update({
+          where: { id: order.id },
+          data: {
+            fulfillmentState: 'NONE',
+            manualFulfillmentOutcome: 'CANCEL_AND_REFUND',
+            note: [
+              order.note,
+              `[Fulfillment Review CANCEL_AND_REFUND ${new Date().toISOString()} admin:${reviewerId}] ${input.reason}`,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          },
+        });
+
+        return {
+          success: true,
+          orderId: order.id,
+          outcome: 'CANCEL_AND_REFUND',
+          refundResult,
+        };
+      }
+
+      // EXTERNAL_SHIPMENT
+      if (order.shipment) {
+        throw new ManualFulfillmentRollbackError('Đơn hàng đã có thông tin vận đơn');
+      }
+
+      const carrier = input.carrier || 'VIETTEL_POST';
+      const trackingCode = input.trackingReference!;
+
+      const shipment = await tx.shipment.create({
+        data: {
+          orderId: order.id,
+          carrier: carrier as CarrierName,
+          trackingCode,
+          shippingFee: BigInt(order.shippingFee),
+          codAmount: order.paymentStatus === 'PAID' ? 0n : BigInt(order.totalAmount),
+          status: 'READY_TO_PICK',
+          shippingLogs: [
+            {
+              status: 'READY_TO_PICK',
+              description: `Vận chuyển ngoài đối tác: ${carrier} (${trackingCode}) - ${input.reason}`,
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        },
+      });
 
       await tx.order.update({
         where: { id: order.id },
         data: {
-          fulfillmentState: 'NONE',
-          manualFulfillmentOutcome: 'CANCEL_AND_REFUND',
+          fulfillmentState: 'CREATED',
+          status: 'PROCESSING',
+          manualFulfillmentOutcome: 'EXTERNAL_SHIPMENT',
+          customerConsentRef: input.customerConsentReference,
           note: [
             order.note,
-            `[Fulfillment Review CANCEL_AND_REFUND ${new Date().toISOString()} admin:${reviewerId}] ${input.reason}`,
+            `[Fulfillment Review EXTERNAL_SHIPMENT ${new Date().toISOString()} admin:${reviewerId}] Carrier: ${carrier}, Ref: ${trackingCode}, Consent: ${input.customerConsentReference}, Reason: ${input.reason}`,
           ]
             .filter(Boolean)
             .join('\n'),
@@ -141,63 +195,16 @@ export async function resolveManualFulfillment(
       return {
         success: true,
         orderId: order.id,
-        outcome: 'CANCEL_AND_REFUND',
-        refundResult,
+        outcome: 'EXTERNAL_SHIPMENT',
+        shipment,
       };
-    }
-
-    // EXTERNAL_SHIPMENT
-    if (order.shipment) {
-      return {
-        success: false,
-        error: 'Đơn hàng đã có thông tin vận đơn',
-      };
-    }
-
-    const carrier = input.carrier || 'VIETTEL_POST';
-    const trackingCode = input.trackingReference!;
-
-    const shipment = await tx.shipment.create({
-      data: {
-        orderId: order.id,
-        carrier: carrier as CarrierName,
-        trackingCode,
-        shippingFee: BigInt(order.shippingFee),
-        codAmount: order.paymentStatus === 'PAID' ? 0n : BigInt(order.totalAmount),
-        status: 'READY_TO_PICK',
-        shippingLogs: [
-          {
-            status: 'READY_TO_PICK',
-            description: `Vận chuyển ngoài đối tác: ${carrier} (${trackingCode}) - ${input.reason}`,
-            timestamp: new Date().toISOString(),
-          },
-        ],
-      },
     });
-
-    await tx.order.update({
-      where: { id: order.id },
-      data: {
-        fulfillmentState: 'CREATED',
-        status: 'PROCESSING',
-        manualFulfillmentOutcome: 'EXTERNAL_SHIPMENT',
-        customerConsentRef: input.customerConsentReference,
-        note: [
-          order.note,
-          `[Fulfillment Review EXTERNAL_SHIPMENT ${new Date().toISOString()} admin:${reviewerId}] Carrier: ${carrier}, Ref: ${trackingCode}, Consent: ${input.customerConsentReference}, Reason: ${input.reason}`,
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      },
-    });
-
-    return {
-      success: true,
-      orderId: order.id,
-      outcome: 'EXTERNAL_SHIPMENT',
-      shipment,
-    };
-  });
+  } catch (error) {
+    if (error instanceof ManualFulfillmentRollbackError) {
+      return { success: false, error: error.message };
+    }
+    throw error;
+  }
 }
 
 interface LegacyReviewBody {
@@ -243,7 +250,7 @@ export async function POST(req: Request) {
       if (!result.success) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
-      return NextResponse.json({ success: true, data: result });
+      return NextResponse.json(serializeBigIntJson({ success: true, data: result }));
     }
 
     // Legacy handler
@@ -315,7 +322,7 @@ export async function POST(req: Request) {
       return tx.order.findUniqueOrThrow({ where: { id: orderId } });
     });
 
-    return NextResponse.json({ order });
+    return NextResponse.json(serializeBigIntJson({ order }));
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Không thể đối soát GHN' },

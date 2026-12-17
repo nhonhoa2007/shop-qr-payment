@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { prisma } from '@server/database/prisma';
 import { authOptions } from '@server/modules/auth/auth-options';
 import { resolveOperatorAccess } from './guards.ts';
+import { serializeBigIntJson } from '@server/modules/money/money-serialization';
 import type { ShipmentStatus } from '@/types';
 
 export async function GET(req: Request) {
@@ -47,10 +48,12 @@ export async function GET(req: Request) {
       take: 100,
     });
 
-    return NextResponse.json({
-      success: true,
-      shipments,
-    });
+    return NextResponse.json(
+      serializeBigIntJson({
+        success: true,
+        shipments,
+      })
+    );
   } catch (error) {
     console.error('Get shipments error:', error);
     return NextResponse.json({ error: 'Lỗi lấy danh sách vận đơn' }, { status: 500 });
